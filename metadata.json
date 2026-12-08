@@ -1,0 +1,6 @@
+{
+  "name": "SparkleClean — Square Watermark Remover",
+  "description": "Fast, local single-file browser tool that automatically removes corner sparkle watermarks from 1:1 AI-generated images using Canvas inpainting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

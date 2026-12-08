@@ -1,0 +1,3587 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SparkleClean — Square Watermark Remover</title>
+  <meta name="description" content="Fast, local single-file browser tool that automatically removes corner sparkle watermarks from 1:1 AI-generated images using texture-preserving exemplar inpainting." />
+  <meta property="og:title" content="SparkleClean — Square Watermark Remover" />
+  <meta property="og:description" content="Fast, local single-file browser tool that automatically removes corner sparkle watermarks from 1:1 AI-generated images using texture-preserving exemplar inpainting." />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <style>
+    /* ============================================================
+       Design System — Minimal Light Studio Utility
+       60% neutral canvas · 30% crisp surfaces · 10% cobalt accent
+       ============================================================ */
+    :root {
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-subtle: #f9fafb;
+      --border: #e2e5ea;
+      --border-strong: #cbd2db;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-soft: #eff6ff;
+      --warn-text: #92400e;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --ok-text: #166534;
+      --danger: #dc2626;
+      --radius-lg: 14px;
+      --radius-md: 10px;
+      --radius-sm: 7px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --font-sans: "SF Pro Display", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    [tabindex]:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+      font-family: var(--font-mono);
+    }
+
+    /* ============================================================
+       Top Bar & Page Shell
+       ============================================================ */
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 24px 56px;
+    }
+
+    /* ============================================================
+       Buttons & Selects
+       ============================================================ */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 40px;
+      padding: 8px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease), transform 120ms var(--ease);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      border-color: #9ca3af;
+    }
+
+    .btn-toggle[aria-pressed="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 8px 12px;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: rgba(17, 24, 39, 0.05);
+      color: var(--text);
+    }
+
+    .btn-sm {
+      min-height: 34px;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+
+    .select-control {
+      min-height: 34px;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    /* ============================================================
+       Intro & Drop Zone
+       ============================================================ */
+    .intro {
+      margin-bottom: 20px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .intro h1 {
+      margin: 0 0 6px;
+      font-size: clamp(1.5rem, 2.5vw, 2rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      text-wrap: balance;
+    }
+
+    .intro p {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 15px;
+      max-width: 64ch;
+    }
+
+    .dropzone {
+      background: var(--surface);
+      border: 1.5px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 40px 24px;
+      text-align: center;
+      transition: border-color 160ms var(--ease), background-color 160ms var(--ease), padding 160ms var(--ease);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .dropzone.compact {
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      text-align: left;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .dropzone-icon {
+      width: 44px;
+      height: 44px;
+      margin: 0 auto 14px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .dropzone.compact .dropzone-icon {
+      width: 36px;
+      height: 36px;
+      margin: 0;
+      flex-shrink: 0;
+    }
+
+    .dropzone-lead {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .dropzone.compact .dropzone-lead {
+      flex-direction: row;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .dropzone-title {
+      margin: 0 0 4px;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .dropzone.compact .dropzone-title {
+      font-size: 14px;
+      margin: 0 0 2px;
+    }
+
+    .dropzone-sub {
+      margin: 0 0 18px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .dropzone.compact .dropzone-sub {
+      margin: 0;
+    }
+
+    .dropzone-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .sample-link {
+      background: none;
+      border: none;
+      padding: 8px 6px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      min-height: 40px;
+    }
+
+    .sample-link:hover {
+      color: var(--accent);
+    }
+
+    .privacy-note {
+      margin: 14px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dropzone.compact .privacy-note {
+      display: none;
+    }
+
+    /* ============================================================
+       Processing Banner
+       ============================================================ */
+    .processing-bar {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .processing-bar.visible {
+      display: flex;
+    }
+
+    .spinner {
+      width: 16px;
+      height: 16px;
+      border: 2px solid var(--border-strong);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* ============================================================
+       Workspace Card (Preview + Controls + Fine-tune)
+       ============================================================ */
+    .workspace {
+      display: none;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .workspace.visible {
+      display: flex;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
+    }
+
+    .toolbar {
+      padding: 14px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .file-summary {
+      min-width: 0;
+      flex: 1 1 240px;
+    }
+
+    .file-name {
+      margin: 0 0 2px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .file-meta .sep {
+      color: var(--border-strong);
+    }
+
+    .status-ok {
+      color: var(--ok-text);
+      font-weight: 500;
+    }
+
+    .status-fallback {
+      color: var(--warn-text);
+      font-weight: 600;
+    }
+
+    .aspect-warning {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      padding: 6px 10px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: var(--radius-sm);
+      color: var(--warn-text);
+      font-size: 13px;
+      font-weight: 500;
+      width: fit-content;
+    }
+
+    .aspect-warning.visible {
+      display: inline-flex;
+    }
+
+    .toolbar-controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      padding: 3px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      gap: 2px;
+    }
+
+    .segmented button {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 11px;
+      min-height: 30px;
+      border-radius: 5px;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease), color 140ms var(--ease);
+    }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      min-height: 36px;
+      padding: 0 4px;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+
+    .toggle-label input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* ============================================================
+       Preview Stage (Slider & Side-by-Side + 4x Crop)
+       ============================================================ */
+    .stage-wrap {
+      padding: 20px;
+      background: var(--surface-subtle);
+      display: flex;
+      justify-content: center;
+    }
+
+    .compare-stage {
+      position: relative;
+      width: 100%;
+      max-width: min(540px, 58vh);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      background: #e5e7eb;
+      border: 1px solid var(--border);
+      user-select: none;
+      touch-action: none;
+      line-height: 0;
+    }
+
+    .compare-stage canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .compare-divider {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 2px;
+      background: #ffffff;
+      box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.28);
+      pointer-events: none;
+      transform: translateX(-50%);
+    }
+
+    .compare-handle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: #ffffff;
+      color: var(--text);
+      border: 1px solid rgba(15, 23, 42, 0.16);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: ew-resize;
+      padding: 0;
+    }
+
+    .stage-label {
+      position: absolute;
+      top: 12px;
+      padding: 4px 9px;
+      border-radius: 5px;
+      background: rgba(17, 24, 39, 0.78);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.2;
+      pointer-events: none;
+    }
+
+    .stage-label.left {
+      left: 12px;
+    }
+
+    .stage-label.right {
+      right: 12px;
+    }
+
+    .side-by-side {
+      display: none;
+      width: 100%;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .side-by-side.active {
+      display: grid;
+    }
+
+    .compare-stage.hidden {
+      display: none;
+    }
+
+    .pane {
+      position: relative;
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      background: #e5e7eb;
+      border: 1px solid var(--border);
+      line-height: 0;
+    }
+
+    .pane canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* ============================================================
+       Collapsible Fine-Tune Panel
+       ============================================================ */
+    .finetune-bar {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .finetune-toggle {
+      width: 100%;
+      background: transparent;
+      border: none;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      text-align: left;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+      min-height: 48px;
+    }
+
+    .finetune-toggle:hover {
+      background: var(--surface-subtle);
+    }
+
+    .finetune-toggle-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--text-muted);
+    }
+
+    .chevron {
+      width: 18px;
+      height: 18px;
+      color: var(--text-muted);
+      transition: transform 160ms var(--ease);
+    }
+
+    .finetune-toggle[aria-expanded="true"] .chevron {
+      transform: rotate(180deg);
+    }
+
+    .finetune-body {
+      display: none;
+      padding: 4px 20px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .finetune-body.open {
+      display: block;
+    }
+
+    .slider-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 18px;
+      padding: 16px 0 12px;
+    }
+
+    .slider-field {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .slider-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    .slider-header label {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .slider-header output {
+      color: var(--text-secondary);
+      font-size: 12.5px;
+    }
+
+    .slider-field input[type="range"] {
+      width: 100%;
+      height: 24px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .engine-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .engine-controls {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .field-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .finetune-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* ============================================================
+       Batch Thumbnail Grid
+       ============================================================ */
+    .batch-section {
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .batch-section.visible {
+      display: flex;
+    }
+
+    .batch-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .batch-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .batch-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .thumb-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+      gap: 14px;
+    }
+
+    .thumb-card {
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 140ms var(--ease), box-shadow 140ms var(--ease);
+    }
+
+    .thumb-card.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.14);
+    }
+
+    .thumb-select {
+      border: none;
+      background: var(--surface-subtle);
+      padding: 0;
+      display: block;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      overflow: hidden;
+      position: relative;
+      text-align: left;
+    }
+
+    .thumb-select img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .thumb-info {
+      padding: 10px 12px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .thumb-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .thumb-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .thumb-status {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .thumb-warn {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--warn-text);
+    }
+
+    .thumb-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 3px;
+    }
+
+    .thumb-actions .btn {
+      flex: 1 1 auto;
+      min-height: 34px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+    }
+
+    .thumb-remove {
+      flex: 0 0 auto !important;
+      width: 34px;
+      padding: 0 !important;
+      color: var(--text-muted);
+    }
+
+    .thumb-remove:hover {
+      color: var(--danger);
+      background: #fef2f2;
+    }
+
+    /* ============================================================
+       Footer
+       ============================================================ */
+    .footer {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px 32px;
+      font-size: 13px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* ============================================================
+       Responsive Breakpoints
+       ============================================================ */
+    @media (max-width: 860px) {
+      .slider-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 760px) {
+      .topbar-inner {
+        padding: 12px 16px;
+      }
+
+      .container {
+        padding: 20px 16px 40px;
+      }
+
+      .dropzone {
+        padding: 32px 16px;
+      }
+
+      .toolbar {
+        padding: 14px 16px;
+      }
+
+      .stage-wrap {
+        padding: 14px;
+      }
+
+      .side-by-side {
+        grid-template-columns: 1fr;
+      }
+
+      .slider-grid {
+        grid-template-columns: 1fr;
+        gap: 14px;
+      }
+
+      .btn {
+        min-height: 44px;
+      }
+
+      .finetune-toggle {
+        padding: 14px 16px;
+      }
+
+      .finetune-toggle-meta {
+        display: none;
+      }
+
+      .finetune-body {
+        padding: 4px 16px 16px;
+      }
+
+      .thumb-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .footer {
+        padding: 0 16px 28px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="19" height="19" rx="4.5" stroke="currentColor" stroke-width="1.8" />
+          <path d="M16.5 13.5L17.3 15.7L19.5 16.5L17.3 17.3L16.5 19.5L15.7 17.3L13.5 16.5L15.7 15.7L16.5 13.5Z" fill="currentColor" opacity="0.32" />
+          <path d="M6.5 17.5L17.5 6.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+        <span>SparkleClean</span>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="topDownloadZipBtn" class="btn btn-primary btn-sm" hidden>
+          Download ZIP
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="intro" id="introSection">
+      <div>
+        <h1>Remove corner watermarks from 1:1 images</h1>
+        <p>Drop square PNG, JPG, or WEBP files to remove the fixed corner sparkle mark with texture-preserving exemplar inpainting at full original resolution.</p>
+      </div>
+    </section>
+
+    <section
+      id="dropZone"
+      class="dropzone"
+      aria-label="Image upload drop zone"
+      data-testid="drop-zone"
+    >
+      <div class="dropzone-lead">
+        <div class="dropzone-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+        </div>
+        <div>
+          <p class="dropzone-title" id="dropTitle">Drop square images here</p>
+          <p class="dropzone-sub" id="dropSub">PNG, JPG, or WEBP · Multiple files supported · Original resolution preserved</p>
+        </div>
+      </div>
+
+      <div class="dropzone-actions">
+        <input
+          type="file"
+          id="fileInput"
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          hidden
+        />
+        <button type="button" id="chooseBtn" class="btn btn-primary">
+          Choose images
+        </button>
+        <button type="button" id="sampleBtn" class="sample-link">
+          Load sample 1:1 image
+        </button>
+      </div>
+
+      <p class="privacy-note">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" />
+          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+        Images are processed locally. Nothing is uploaded.
+      </p>
+    </section>
+
+    <div id="processingBar" class="processing-bar" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="processingText">Processing images…</span>
+    </div>
+
+    <div id="workspace" class="workspace">
+      <section class="card" aria-label="Before and after preview">
+        <div class="toolbar">
+          <div class="file-summary">
+            <h2 id="activeFileName" class="file-name">image.png</h2>
+            <div class="file-meta">
+              <span id="activeDims" class="tabular">1024 × 1024</span>
+              <span class="sep" aria-hidden="true">·</span>
+              <span id="activeTime" class="tabular">0 ms</span>
+              <span class="sep" aria-hidden="true">·</span>
+              <span id="activeStatus" class="status-ok">Done</span>
+            </div>
+            <div id="aspectWarning" class="aspect-warning" role="alert">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <span>Expected 1:1 image — processed using the same relative ratios.</span>
+            </div>
+          </div>
+
+          <div class="toolbar-controls">
+            <div class="segmented" role="group" aria-label="Preview layout">
+              <button type="button" id="modeSliderBtn" aria-pressed="true">Slider</button>
+              <button type="button" id="modeSideBtn" aria-pressed="false">Side by side</button>
+            </div>
+
+            <button
+              type="button"
+              id="zoom4xBtn"
+              class="btn btn-secondary btn-sm btn-toggle"
+              aria-pressed="false"
+            >
+              4× zoom
+            </button>
+
+            <label class="toggle-label">
+              <input type="checkbox" id="showBoxToggle" />
+              <span>Show detected area</span>
+            </label>
+
+            <label class="toggle-label">
+              <input type="checkbox" id="showMaskToggle" />
+              <span>Show mask</span>
+            </label>
+
+            <button type="button" id="downloadActiveBtn" class="btn btn-primary btn-sm">
+              Download
+            </button>
+          </div>
+        </div>
+
+        <div class="stage-wrap">
+          <!-- Interactive draggable Before / After slider -->
+          <div id="compareStage" class="compare-stage" data-testid="compare-stage">
+            <canvas id="compareCanvas" data-testid="compare-canvas"></canvas>
+            <span class="stage-label left" id="sliderLeftLabel">Before</span>
+            <span class="stage-label right" id="sliderRightLabel">After</span>
+            <div id="compareDivider" class="compare-divider" aria-hidden="true"></div>
+            <button
+              type="button"
+              id="compareHandle"
+              class="compare-handle"
+              role="slider"
+              aria-label="Before and after comparison position"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="50"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="9 18 3 12 9 6" />
+                <polyline points="15 6 21 12 15 18" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Side-by-side comparison view -->
+          <div id="sideBySide" class="side-by-side" data-testid="side-by-side">
+            <div class="pane">
+              <canvas id="beforeCanvas" data-testid="before-canvas"></canvas>
+              <span class="stage-label left" id="sideBeforeLabel">Before</span>
+            </div>
+            <div class="pane">
+              <canvas id="afterCanvas" data-testid="after-canvas"></canvas>
+              <span class="stage-label left" id="sideAfterLabel">After</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Fine-Tune Panel (collapsed by default) -->
+        <div class="finetune-bar">
+          <button
+            type="button"
+            id="fineTuneToggle"
+            class="finetune-toggle"
+            aria-expanded="false"
+            aria-controls="fineTuneBody"
+          >
+            <span>Fine-tune watermark region &amp; quality</span>
+            <span class="finetune-toggle-meta">
+              <span id="wmSummaryText" class="tabular">X 0.834 · Y 0.831 · Size 0.085 · Grow 3px</span>
+              <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </span>
+          </button>
+
+          <div id="fineTuneBody" class="finetune-body">
+            <div class="slider-grid">
+              <div class="slider-field">
+                <div class="slider-header">
+                  <label for="sliderX">X position</label>
+                  <output id="valX" class="tabular" for="sliderX">0.834</output>
+                </div>
+                <input type="range" id="sliderX" min="0.05" max="0.95" step="0.001" value="0.834" />
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-header">
+                  <label for="sliderY">Y position</label>
+                  <output id="valY" class="tabular" for="sliderY">0.831</output>
+                </div>
+                <input type="range" id="sliderY" min="0.05" max="0.95" step="0.001" value="0.831" />
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-header">
+                  <label for="sliderSize">Size</label>
+                  <output id="valSize" class="tabular" for="sliderSize">0.085</output>
+                </div>
+                <input type="range" id="sliderSize" min="0.02" max="0.25" step="0.001" value="0.085" />
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-header">
+                  <label for="sliderGrow">Mask grow (px)</label>
+                  <output id="valGrow" class="tabular" for="sliderGrow">3 px</output>
+                </div>
+                <input type="range" id="sliderGrow" min="0" max="10" step="1" value="3" />
+              </div>
+            </div>
+
+            <div class="engine-row">
+              <div class="engine-controls">
+                <label class="field-inline" for="qualitySelect">
+                  <span>Quality</span>
+                  <select id="qualitySelect" class="select-control">
+                    <option value="patch" selected>High quality (texture patch)</option>
+                    <option value="fast">Fast (diffusion)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="finetune-actions">
+                <button type="button" id="resetWmBtn" class="btn btn-secondary btn-sm">
+                  Reset to default
+                </button>
+                <button type="button" id="reprocessAllBtn" class="btn btn-primary btn-sm">
+                  Re-process all
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Batch Thumbnail Grid -->
+      <section id="batchSection" class="batch-section" aria-label="Uploaded images">
+        <div class="batch-header">
+          <h2 id="batchTitle" class="batch-title">Images (0)</h2>
+          <div class="batch-actions">
+            <button type="button" id="clearAllBtn" class="btn btn-ghost btn-sm">Clear all</button>
+            <button type="button" id="downloadAllBtn" class="btn btn-secondary btn-sm">Download all PNGs</button>
+            <button type="button" id="downloadZipBtn" class="btn btn-primary btn-sm">Download ZIP</button>
+          </div>
+        </div>
+        <div id="thumbGrid" class="thumb-grid" data-testid="thumb-grid"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <span>Images are processed locally. Nothing is uploaded.</span>
+    <span>Outputs lossless PNG at original resolution.</span>
+  </footer>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================
+      // Configurable Constants (edit these to tweak default removal)
+      // ============================================================
+      const DEFAULT_WM = Object.freeze({ cx: 0.834, cy: 0.831, size: 0.085 });
+      const WM = { cx: DEFAULT_WM.cx, cy: DEFAULT_WM.cy, size: DEFAULT_WM.size };
+
+      const DEFAULT_MASK_GROW = 3;          // Mask dilation in pixels (range 0-10)
+      const DEFAULT_QUALITY = 'patch';      // 'patch' (Criminisi) | 'fast' (diffusion)
+      const REGION_PADDING = 0.25;          // Search box expanded ~25% around logo
+      const SOURCE_SCALE = 3.0;             // Source window ~3x mask bounding box
+      const WORKER_TIMEOUT_MS = 5000;       // Auto-fallback to Fast mode after 5s
+
+      // ============================================================
+      // Pure Self-Contained Removal Engine (shared with Web Worker)
+      // ============================================================
+
+      /**
+       * Deterministic Mulberry32 PRNG so the exact same image always produces identical output.
+       */
+      function createSeededRng(seed) {
+        let a = seed >>> 0;
+        return function nextRand() {
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function clampByte(v) {
+        return v <= 0 ? 0 : v >= 255 ? 255 : v;
+      }
+
+      /**
+       * Compute the padded logo search rectangle and the ~3x surrounding source window.
+       */
+      function computeRegion(width, height, wm = WM, padding = REGION_PADDING) {
+        const baseSide = Math.max(8, wm.size * width);
+        const searchSide = baseSide * (1 + padding);
+        const centerX = wm.cx * width;
+        const centerY = wm.cy * height;
+
+        const sx1 = Math.max(0, Math.min(width - 1, Math.round(centerX - searchSide / 2)));
+        const sy1 = Math.max(0, Math.min(height - 1, Math.round(centerY - searchSide / 2)));
+        const sx2 = Math.max(sx1 + 1, Math.min(width, Math.round(centerX + searchSide / 2)));
+        const sy2 = Math.max(sy1 + 1, Math.min(height, Math.round(centerY + searchSide / 2)));
+
+        // ~3x source window around the search box, capped for large custom sizes
+        const winSide = Math.min(Math.max(width, height), Math.round(searchSide * SOURCE_SCALE));
+        const halfWin = Math.round(winSide / 2);
+        let winX = Math.round(centerX - halfWin);
+        let winY = Math.round(centerY - halfWin);
+        let winX2 = winX + winSide;
+        let winY2 = winY + winSide;
+
+        // Shift window back inside canvas so corner logos still have rich source texture up & left
+        if (winX2 > width) {
+          winX -= (winX2 - width);
+          winX2 = width;
+        }
+        if (winY2 > height) {
+          winY -= (winY2 - height);
+          winY2 = height;
+        }
+        if (winX < 0) {
+          winX2 = Math.min(width, winX2 - winX);
+          winX = 0;
+        }
+        if (winY < 0) {
+          winY2 = Math.min(height, winY2 - winY);
+          winY = 0;
+        }
+
+        // Guarantee source window fully encloses search region
+        winX = Math.max(0, Math.min(winX, sx1));
+        winY = Math.max(0, Math.min(winY, sy1));
+        winX2 = Math.min(width, Math.max(winX2, sx2));
+        winY2 = Math.min(height, Math.max(winY2, sy2));
+
+        return {
+          x: sx1,
+          y: sy1,
+          w: sx2 - sx1,
+          h: sy2 - sy1,
+          centerX,
+          centerY,
+          starRadius: baseSide / 2,
+          radius: searchSide / 2,
+          winX,
+          winY,
+          winW: winX2 - winX,
+          winH: winY2 - winY
+        };
+      }
+
+      /**
+       * Fast sliding-histogram local median luminance filter (radius ~6px) on a sub-rectangle.
+       */
+      function computeLocalMedianLuma(luma, winW, sx, sy, sw, sh, radius) {
+        const out = new Uint8Array(sw * sh);
+        const hist = new Int32Array(256);
+
+        for (let ry = 0; ry < sh; ry++) {
+          const gy = sy + ry;
+          const yMin = Math.max(sy, gy - radius);
+          const yMax = Math.min(sy + sh - 1, gy + radius);
+          hist.fill(0);
+          let count = 0;
+
+          // Initialize histogram for rx = 0
+          const xInitMax = Math.min(sx + sw - 1, sx + radius);
+          for (let yy = yMin; yy <= yMax; yy++) {
+            const rowOff = yy * winW;
+            for (let xx = sx; xx <= xInitMax; xx++) {
+              hist[luma[rowOff + xx]]++;
+              count++;
+            }
+          }
+
+          for (let rx = 0; rx < sw; rx++) {
+            if (rx > 0) {
+              const oldX = sx + rx - 1 - radius;
+              const newX = sx + rx + radius;
+              if (oldX >= sx) {
+                for (let yy = yMin; yy <= yMax; yy++) {
+                  hist[luma[yy * winW + oldX]]--;
+                  count--;
+                }
+              }
+              if (newX < sx + sw) {
+                for (let yy = yMin; yy <= yMax; yy++) {
+                  hist[luma[yy * winW + newX]]++;
+                  count++;
+                }
+              }
+            }
+
+            // Find median bin
+            const target = count >> 1;
+            let acc = 0;
+            let med = 0;
+            for (let b = 0; b < 256; b++) {
+              acc += hist[b];
+              if (acc > target) {
+                med = b;
+                break;
+              }
+            }
+            out[ry * sw + rx] = med;
+          }
+        }
+        return out;
+      }
+
+      /**
+       * Dilate a binary mask (0/1 Uint8Array) by `radiusPx` using a circular kernel.
+       */
+      function dilateMask(mask, width, height, radiusPx) {
+        const r = Math.max(0, Math.round(radiusPx));
+        if (r === 0) return new Uint8Array(mask);
+
+        const offsets = [];
+        const r2 = r * r;
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy <= r2) {
+              offsets.push(dx, dy);
+            }
+          }
+        }
+
+        const out = new Uint8Array(width * height);
+        const offLen = offsets.length;
+        for (let y = 0; y < height; y++) {
+          const rowOff = y * width;
+          for (let x = 0; x < width; x++) {
+            if (mask[rowOff + x] === 0) continue;
+            for (let k = 0; k < offLen; k += 2) {
+              const nx = x + offsets[k];
+              const ny = y + offsets[k + 1];
+              if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+                out[ny * width + nx] = 1;
+              }
+            }
+          }
+        }
+        return out;
+      }
+
+      /**
+       * STEP 1: Build a precise binary mask of the 4-point Gemini sparkle watermark only.
+       * Combines adaptive local-median luminance residual + 4-point star shape template,
+       * keeps the largest connected component, closes interior holes, and dilates by maskGrow.
+       */
+      function buildMask(data, winW, winH, region, maskGrow = DEFAULT_MASK_GROW) {
+        const total = winW * winH;
+        const luma = new Uint8Array(total);
+        for (let i = 0; i < total; i++) {
+          const p4 = i * 4;
+          luma[i] = Math.round(0.299 * data[p4] + 0.587 * data[p4 + 1] + 0.114 * data[p4 + 2]);
+        }
+
+        // Local search box coordinates inside source window
+        const sx = region.x - region.winX;
+        const sy = region.y - region.winY;
+        const sw = region.w;
+        const sh = region.h;
+        const localCx = region.centerX - region.winX;
+        const localCy = region.centerY - region.winY;
+        const starR = Math.max(4, region.starRadius);
+
+        // 1. Local median background estimate (radius ~6px) inside search region only
+        const medianRadius = Math.max(4, Math.min(7, Math.round(starR * 0.14)));
+        const medianSub = computeLocalMedianLuma(luma, winW, sx, sy, sw, sh, medianRadius);
+
+        // 2. Adaptive luminance residual threshold based on outer border noise std dev
+        let sumDiff = 0;
+        let sumDiffSq = 0;
+        let borderCount = 0;
+        const innerCheckR = starR * 0.92;
+
+        for (let ry = 0; ry < sh; ry++) {
+          const gy = sy + ry;
+          for (let rx = 0; rx < sw; rx++) {
+            const gx = sx + rx;
+            const dist = Math.hypot(gx - localCx, gy - localCy);
+            if (dist > innerCheckR) {
+              const diff = luma[gy * winW + gx] - medianSub[ry * sw + rx];
+              sumDiff += diff;
+              sumDiffSq += diff * diff;
+              borderCount++;
+            }
+          }
+        }
+
+        const meanDiff = borderCount > 0 ? sumDiff / borderCount : 0;
+        const variance = borderCount > 1 ? Math.max(0, sumDiffSq / borderCount - meanDiff * meanDiff) : 0;
+        const noiseStd = Math.sqrt(variance);
+        const threshold = Math.min(18, Math.max(7, 6 + noiseStd * 1.35));
+
+        // 3. Combine luminance residual mask OR 4-point star template (union)
+        const subMask = new Uint8Array(sw * sh);
+        const maxHaloR = starR * 1.12;
+
+        for (let ry = 0; ry < sh; ry++) {
+          const gy = sy + ry;
+          const dy = Math.abs(gy + 0.5 - localCy);
+          for (let rx = 0; rx < sw; rx++) {
+            const gx = sx + rx;
+            const dx = Math.abs(gx + 0.5 - localCx);
+            const idxSub = ry * sw + rx;
+
+            // 4-point sparkle template: astroid curve (u^0.58 + v^0.58 <= 1)
+            const u = dx / starR;
+            const v = dy / starR;
+            const inStar = (u <= 1 && v <= 1) && (Math.pow(u, 0.58) + Math.pow(v, 0.58) <= 1.0);
+
+            // Adaptive brighter-than-background detection constrained within search halo
+            const radial = Math.hypot(dx, dy);
+            const residual = luma[gy * winW + gx] - medianSub[idxSub];
+            const isBrightSpot = radial <= maxHaloR && residual > threshold;
+
+            if (inStar || isBrightSpot) {
+              subMask[idxSub] = 1;
+            }
+          }
+        }
+
+        // 4. Keep the largest connected component (8-connected BFS)
+        const visited = new Uint8Array(sw * sh);
+        const queue = new Int32Array(sw * sh);
+        let bestComp = null;
+        let bestSize = 0;
+
+        for (let i = 0; i < sw * sh; i++) {
+          if (subMask[i] === 0 || visited[i]) continue;
+          let head = 0;
+          let tail = 0;
+          queue[tail++] = i;
+          visited[i] = 1;
+
+          while (head < tail) {
+            const cur = queue[head++];
+            const cy = (cur / sw) | 0;
+            const cx = cur - cy * sw;
+            for (let oy = -1; oy <= 1; oy++) {
+              const ny = cy + oy;
+              if (ny < 0 || ny >= sh) continue;
+              const nRow = ny * sw;
+              for (let ox = -1; ox <= 1; ox++) {
+                if (ox === 0 && oy === 0) continue;
+                const nx = cx + ox;
+                if (nx < 0 || nx >= sw) continue;
+                const ni = nRow + nx;
+                if (subMask[ni] === 1 && !visited[ni]) {
+                  visited[ni] = 1;
+                  queue[tail++] = ni;
+                }
+              }
+            }
+          }
+
+          if (tail > bestSize) {
+            bestSize = tail;
+            bestComp = queue.slice(0, tail);
+          }
+        }
+
+        subMask.fill(0);
+        if (bestComp && bestSize > 0) {
+          for (let k = 0; k < bestSize; k++) {
+            subMask[bestComp[k]] = 1;
+          }
+        }
+
+        // 5. Close interior holes via exterior flood fill from sub-region boundary
+        const exterior = new Uint8Array(sw * sh);
+        let head = 0;
+        let tail = 0;
+        for (let rx = 0; rx < sw; rx++) {
+          const top = rx;
+          const bot = (sh - 1) * sw + rx;
+          if (subMask[top] === 0 && !exterior[top]) { exterior[top] = 1; queue[tail++] = top; }
+          if (subMask[bot] === 0 && !exterior[bot]) { exterior[bot] = 1; queue[tail++] = bot; }
+        }
+        for (let ry = 1; ry < sh - 1; ry++) {
+          const left = ry * sw;
+          const right = ry * sw + (sw - 1);
+          if (subMask[left] === 0 && !exterior[left]) { exterior[left] = 1; queue[tail++] = left; }
+          if (subMask[right] === 0 && !exterior[right]) { exterior[right] = 1; queue[tail++] = right; }
+        }
+        while (head < tail) {
+          const cur = queue[head++];
+          const cy = (cur / sw) | 0;
+          const cx = cur - cy * sw;
+          if (cx > 0)      { const ni = cur - 1;  if (!subMask[ni] && !exterior[ni]) { exterior[ni] = 1; queue[tail++] = ni; } }
+          if (cx < sw - 1) { const ni = cur + 1;  if (!subMask[ni] && !exterior[ni]) { exterior[ni] = 1; queue[tail++] = ni; } }
+          if (cy > 0)      { const ni = cur - sw; if (!subMask[ni] && !exterior[ni]) { exterior[ni] = 1; queue[tail++] = ni; } }
+          if (cy < sh - 1) { const ni = cur + sw; if (!subMask[ni] && !exterior[ni]) { exterior[ni] = 1; queue[tail++] = ni; } }
+        }
+        for (let i = 0; i < sw * sh; i++) {
+          if (!exterior[i]) subMask[i] = 1;
+        }
+
+        // Embed search mask into full source-window mask and dilate by maskGrow (+1px feather buffer)
+        const fullMask = new Uint8Array(total);
+        for (let ry = 0; ry < sh; ry++) {
+          const dstRow = (sy + ry) * winW + sx;
+          const srcRow = ry * sw;
+          for (let rx = 0; rx < sw; rx++) {
+            fullMask[dstRow + rx] = subMask[srcRow + rx];
+          }
+        }
+
+        const effectiveGrow = maskGrow > 0 ? maskGrow + 1 : 0;
+        return dilateMask(fullMask, winW, winH, effectiveGrow);
+      }
+
+      /**
+       * Find the best-matching valid source patch for target center (tx, ty)
+       * using luminance + RGB SSD on already-known pixels only, with early exit
+       * and gentle spatial proximity preference.
+       */
+      function findBestPatch(
+        workData,
+        luma,
+        winW,
+        tx,
+        ty,
+        knownOffsetsX,
+        knownOffsetsY,
+        knownR,
+        knownG,
+        knownB,
+        knownL,
+        knownCount,
+        candidatesX,
+        candidatesY,
+        candCount
+      ) {
+        let bestIdx = 0;
+        let bestCost = 1e30;
+
+        for (let c = 0; c < candCount; c++) {
+          const sx = candidatesX[c];
+          const sy = candidatesY[c];
+
+          // Gentle distance preference so closer texture patches win ties
+          const ddx = sx - tx;
+          const ddy = sy - ty;
+          let cost = (ddx * ddx + ddy * ddy) * 0.04;
+          if (cost >= bestCost) continue;
+
+          for (let k = 0; k < knownCount; k++) {
+            const px = sx + knownOffsetsX[k];
+            const py = sy + knownOffsetsY[k];
+            const pIdx = py * winW + px;
+            const dl = luma[pIdx] - knownL[k];
+            const p4 = pIdx * 4;
+            const dr = workData[p4] - knownR[k];
+            const dg = workData[p4 + 1] - knownG[k];
+            const db = workData[p4 + 2] - knownB[k];
+
+            cost += dl * dl * 2 + dr * dr + dg * dg + db * db;
+            if (cost >= bestCost) break; // Early exit
+          }
+
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestIdx = c;
+          }
+        }
+
+        return {
+          sx: candidatesX[bestIdx],
+          sy: candidatesY[bestIdx],
+          cost: bestCost
+        };
+      }
+
+      /**
+       * STEP 2: Criminisi-style texture-preserving exemplar inpainting on the source window.
+       * Zero blur, zero averaging — copies real texture patches from the surrounding source window
+       * in priority order (confidence * isophote strength) from the mask border inward.
+       */
+      function criminisiInpaint(srcData, winW, winH, binaryMask, seed = 1337) {
+        const total = winW * winH;
+        const work = new Uint8ClampedArray(srcData);
+        const luma = new Float32Array(total);
+        const known = new Uint8Array(total);
+        const conf = new Float32Array(total);
+
+        let minMx = winW;
+        let minMy = winH;
+        let maxMx = -1;
+        let maxMy = -1;
+        let maskCount = 0;
+
+        for (let y = 0; y < winH; y++) {
+          const row = y * winW;
+          for (let x = 0; x < winW; x++) {
+            const idx = row + x;
+            const p4 = idx * 4;
+            luma[idx] = 0.299 * work[p4] + 0.587 * work[p4 + 1] + 0.114 * work[p4 + 2];
+            if (binaryMask[idx]) {
+              known[idx] = 0;
+              conf[idx] = 0;
+              maskCount++;
+              if (x < minMx) minMx = x;
+              if (x > maxMx) maxMx = x;
+              if (y < minMy) minMy = y;
+              if (y > maxMy) maxMy = y;
+            } else {
+              known[idx] = 1;
+              conf[idx] = 1;
+            }
+          }
+        }
+
+        if (maskCount === 0) {
+          return { filledData: work, maskCount: 0, steps: 0 };
+        }
+
+        const maskW = maxMx - minMx + 1;
+        const maskH = maxMy - minMy + 1;
+        const patchSize = (maskCount < 1400 || Math.max(maskW, maskH) < 52) ? 7 : 9;
+        const halfP = patchSize >> 1;
+
+        // Precompute 2D integral image of original mask so valid source patches are found in O(1)
+        const stride = winW + 1;
+        const sat = new Int32Array(stride * (winH + 1));
+        for (let y = 0; y < winH; y++) {
+          let rowSum = 0;
+          const mRow = y * winW;
+          const curRow = (y + 1) * stride;
+          const prevRow = y * stride;
+          for (let x = 0; x < winW; x++) {
+            rowSum += binaryMask[mRow + x];
+            sat[curRow + x + 1] = sat[prevRow + x + 1] + rowSum;
+          }
+        }
+
+        function isSourceValid(cx, cy) {
+          const x1 = cx - halfP;
+          const y1 = cy - halfP;
+          const x2 = cx + halfP + 1;
+          const y2 = cy + halfP + 1;
+          if (x1 < 0 || y1 < 0 || x2 > winW || y2 > winH) return false;
+          const sum = sat[y2 * stride + x2] - sat[y1 * stride + x2] - sat[y2 * stride + x1] + sat[y1 * stride + x1];
+          return sum === 0;
+        }
+
+        // Collect all valid source patch centers inside the source window
+        const validX = [];
+        const validY = [];
+        for (let y = halfP; y < winH - halfP; y++) {
+          for (let x = halfP; x < winW - halfP; x++) {
+            if (isSourceValid(x, y)) {
+              validX.push(x);
+              validY.push(y);
+            }
+          }
+        }
+
+        if (validX.length === 0) {
+          throw new Error('No valid source patches available around mask');
+        }
+
+        // Build deterministic spatial grid buckets of valid source centers for fast ~550 candidate sampling
+        const rng = createSeededRng(seed);
+        const maskCenterX = (minMx + maxMx) * 0.5;
+        const maskCenterY = (minMy + maxMy) * 0.5;
+
+        // Sort valid source centers by distance to mask center so nearby texture gets denser sampling
+        const validOrder = new Int32Array(validX.length);
+        for (let i = 0; i < validX.length; i++) validOrder[i] = i;
+        validOrder.sort((a, b) => {
+          const da = (validX[a] - maskCenterX) ** 2 + (validY[a] - maskCenterY) ** 2;
+          const db = (validX[b] - maskCenterX) ** 2 + (validY[b] - maskCenterY) ** 2;
+          return da - db;
+        });
+
+        const sortedValidX = new Int16Array(validX.length);
+        const sortedValidY = new Int16Array(validX.length);
+        for (let i = 0; i < validX.length; i++) {
+          sortedValidX[i] = validX[validOrder[i]];
+          sortedValidY[i] = validY[validOrder[i]];
+        }
+
+        // Reusable scratch buffers for patch search
+        const maxPatchPixels = patchSize * patchSize;
+        const knownOffsetsX = new Int8Array(maxPatchPixels);
+        const knownOffsetsY = new Int8Array(maxPatchPixels);
+        const knownR = new Uint8Array(maxPatchPixels);
+        const knownG = new Uint8Array(maxPatchPixels);
+        const knownB = new Uint8Array(maxPatchPixels);
+        const knownL = new Float32Array(maxPatchPixels);
+
+        const targetCands = Math.min(sortedValidX.length, 600);
+        const candX = new Int16Array(targetCands);
+        const candY = new Int16Array(targetCands);
+
+        // Precompute candidate sampler: 65% stratified near ring + 35% full-window grid with jitter
+        function sampleCandidates() {
+          const totalValid = sortedValidX.length;
+          if (totalValid <= targetCands) {
+            for (let i = 0; i < totalValid; i++) {
+              candX[i] = sortedValidX[i];
+              candY[i] = sortedValidY[i];
+            }
+            return totalValid;
+          }
+          const nearCount = Math.floor(targetCands * 0.65);
+          const nearPool = Math.min(totalValid, Math.max(nearCount * 3, Math.floor(totalValid * 0.35)));
+          const nearStep = nearPool / nearCount;
+          let outCount = 0;
+
+          for (let i = 0; i < nearCount; i++) {
+            const pick = Math.min(nearPool - 1, Math.floor((i + rng()) * nearStep));
+            candX[outCount] = sortedValidX[pick];
+            candY[outCount] = sortedValidY[pick];
+            outCount++;
+          }
+
+          const farCount = targetCands - outCount;
+          const farSpan = totalValid - nearPool;
+          if (farSpan > 0 && farCount > 0) {
+            const farStep = farSpan / farCount;
+            for (let i = 0; i < farCount; i++) {
+              const pick = Math.min(totalValid - 1, nearPool + Math.floor((i + rng()) * farStep));
+              candX[outCount] = sortedValidX[pick];
+              candY[outCount] = sortedValidY[pick];
+              outCount++;
+            }
+          }
+          return outCount;
+        }
+
+        // Search bounds for active fill front
+        const frontMinX = Math.max(halfP, minMx);
+        const frontMaxX = Math.min(winW - 1 - halfP, maxMx);
+        const frontMinY = Math.max(halfP, minMy);
+        const frontMaxY = Math.min(winH - 1 - halfP, maxMy);
+
+        // If any mask pixel sits closer than halfP to the source window edge, clamp safely
+        const scanMinX = Math.max(0, minMx);
+        const scanMaxX = Math.min(winW - 1, maxMx);
+        const scanMinY = Math.max(0, minMy);
+        const scanMaxY = Math.min(winH - 1, maxMy);
+
+        let remaining = maskCount;
+        let steps = 0;
+        const maxSteps = Math.max(50, maskCount);
+
+        while (remaining > 0 && steps < maxSteps) {
+          steps++;
+          let bestTx = -1;
+          let bestTy = -1;
+          let bestPriority = -1;
+          let bestConf = 0;
+
+          // 1. Scan fill front (unknown pixels adjacent to at least one known 4-neighbor)
+          for (let y = scanMinY; y <= scanMaxY; y++) {
+            const row = y * winW;
+            for (let x = scanMinX; x <= scanMaxX; x++) {
+              const idx = row + x;
+              if (known[idx]) continue;
+
+              const kL = x > 0 ? known[idx - 1] : 0;
+              const kR = x < winW - 1 ? known[idx + 1] : 0;
+              const kU = y > 0 ? known[idx - winW] : 0;
+              const kD = y < winH - 1 ? known[idx + winW] : 0;
+              if ((kL | kR | kU | kD) === 0) continue;
+
+              // Confidence C(p): average confidence in patch around (x, y)
+              let cSum = 0;
+              let cTotal = 0;
+              const py0 = Math.max(0, y - halfP);
+              const py1 = Math.min(winH - 1, y + halfP);
+              const px0 = Math.max(0, x - halfP);
+              const px1 = Math.min(winW - 1, x + halfP);
+              for (let py = py0; py <= py1; py++) {
+                const pRow = py * winW;
+                for (let px = px0; px <= px1; px++) {
+                  cSum += conf[pRow + px];
+                  cTotal++;
+                }
+              }
+              const cVal = cSum / cTotal;
+
+              // Border normal n = gradient of known mask
+              let nx = kR - kL;
+              let ny = kD - kU;
+              const nLen = Math.hypot(nx, ny) || 1;
+              nx /= nLen;
+              ny /= nLen;
+
+              // Isophote strength D(p) from strongest known local luminance gradient
+              let maxGradMag = 0;
+              let bestGx = 0;
+              let bestGy = 0;
+              for (let oy = -1; oy <= 1; oy++) {
+                const gy = y + oy;
+                if (gy <= 0 || gy >= winH - 1) continue;
+                const gRow = gy * winW;
+                for (let ox = -1; ox <= 1; ox++) {
+                  const gx = x + ox;
+                  if (gx <= 0 || gx >= winW - 1) continue;
+                  const gi = gRow + gx;
+                  if (!known[gi]) continue;
+                  if (known[gi - 1] && known[gi + 1] && known[gi - winW] && known[gi + winW]) {
+                    const dxL = (luma[gi + 1] - luma[gi - 1]) * 0.5;
+                    const dyL = (luma[gi + winW] - luma[gi - winW]) * 0.5;
+                    const mag = dxL * dxL + dyL * dyL;
+                    if (mag > maxGradMag) {
+                      maxGradMag = mag;
+                      bestGx = dxL;
+                      bestGy = dyL;
+                    }
+                  }
+                }
+              }
+
+              // Isophote vector is (-bestGy, bestGx)
+              const dataTerm = Math.abs((-bestGy) * nx + bestGx * ny) / 255 + 0.08;
+              const priority = (cVal + 0.02) * dataTerm;
+
+              if (priority > bestPriority) {
+                bestPriority = priority;
+                bestTx = x;
+                bestTy = y;
+                bestConf = cVal;
+              }
+            }
+          }
+
+          if (bestTx === -1) break;
+
+          // Keep patch center safely inside [frontMin, frontMax] when near image boundary
+          const ctxX = Math.max(frontMinX, Math.min(frontMaxX, bestTx));
+          const ctxY = Math.max(frontMinY, Math.min(frontMaxY, bestTy));
+
+          // 2. Collect known pixels inside the target patch
+          let knownCount = 0;
+          for (let dy = -halfP; dy <= halfP; dy++) {
+            const py = ctxY + dy;
+            if (py < 0 || py >= winH) continue;
+            const pRow = py * winW;
+            for (let dx = -halfP; dx <= halfP; dx++) {
+              const px = ctxX + dx;
+              if (px < 0 || px >= winW) continue;
+              const pIdx = pRow + px;
+              if (known[pIdx]) {
+                knownOffsetsX[knownCount] = dx;
+                knownOffsetsY[knownCount] = dy;
+                const p4 = pIdx * 4;
+                knownR[knownCount] = work[p4];
+                knownG[knownCount] = work[p4 + 1];
+                knownB[knownCount] = work[p4 + 2];
+                knownL[knownCount] = luma[pIdx];
+                knownCount++;
+              }
+            }
+          }
+
+          // 3. Search best source patch over sampled candidates
+          const candCount = sampleCandidates();
+          const best = findBestPatch(
+            work,
+            luma,
+            winW,
+            ctxX,
+            ctxY,
+            knownOffsetsX,
+            knownOffsetsY,
+            knownR,
+            knownG,
+            knownB,
+            knownL,
+            knownCount,
+            candX,
+            candY,
+            candCount
+          );
+
+          // 4. Copy ONLY unknown pixels from best match and update confidence
+          const newConf = Math.max(0.05, bestConf * 0.985);
+          let filledNow = 0;
+          for (let dy = -halfP; dy <= halfP; dy++) {
+            const ty = ctxY + dy;
+            const sy = best.sy + dy;
+            if (ty < 0 || ty >= winH || sy < 0 || sy >= winH) continue;
+            const tRow = ty * winW;
+            const sRow = sy * winW;
+            for (let dx = -halfP; dx <= halfP; dx++) {
+              const tx = ctxX + dx;
+              const sx = best.sx + dx;
+              if (tx < 0 || tx >= winW || sx < 0 || sx >= winW) continue;
+              const tIdx = tRow + tx;
+              if (known[tIdx]) continue;
+
+              const sIdx = sRow + sx;
+              const t4 = tIdx * 4;
+              const s4 = sIdx * 4;
+              work[t4] = work[s4];
+              work[t4 + 1] = work[s4 + 1];
+              work[t4 + 2] = work[s4 + 2];
+              // Preserve original alpha work[t4 + 3]
+              luma[tIdx] = luma[sIdx];
+              known[tIdx] = 1;
+              conf[tIdx] = newConf;
+              filledNow++;
+            }
+          }
+
+          if (filledNow === 0) break;
+          remaining -= filledNow;
+        }
+
+        return { filledData: work, maskCount, steps };
+      }
+
+      /**
+       * STEP 3: Seamless low-frequency color match, conditional grain match, and 2-3px edge feathering.
+       * Never blurs details; only matches subtle global tone shift and softens the 2.5px composite edge.
+       */
+      function blendRegion(origData, filledData, winW, winH, binaryMask, seed = 1337) {
+        const total = winW * winH;
+        const out = new Uint8ClampedArray(origData);
+
+        // Compute distance-to-outside (for inner mask pixels) and distance-to-inside (for outer ring)
+        // Simple 4-pass chamfer distance transform (0..6px)
+        const INF = 99;
+        const distIn = new Uint8Array(total);
+        const distOut = new Uint8Array(total);
+
+        for (let i = 0; i < total; i++) {
+          if (binaryMask[i]) {
+            distIn[i] = INF;
+            distOut[i] = 0;
+          } else {
+            distIn[i] = 0;
+            distOut[i] = INF;
+          }
+        }
+
+        // Forward pass
+        for (let y = 0; y < winH; y++) {
+          const row = y * winW;
+          for (let x = 0; x < winW; x++) {
+            const idx = row + x;
+            if (distIn[idx] > 0) {
+              let v = distIn[idx];
+              if (x > 0 && distIn[idx - 1] + 1 < v) v = distIn[idx - 1] + 1;
+              if (y > 0 && distIn[idx - winW] + 1 < v) v = distIn[idx - winW] + 1;
+              distIn[idx] = v;
+            }
+            if (distOut[idx] > 0) {
+              let v = distOut[idx];
+              if (x > 0 && distOut[idx - 1] + 1 < v) v = distOut[idx - 1] + 1;
+              if (y > 0 && distOut[idx - winW] + 1 < v) v = distOut[idx - winW] + 1;
+              distOut[idx] = v;
+            }
+          }
+        }
+
+        // Backward pass
+        for (let y = winH - 1; y >= 0; y--) {
+          const row = y * winW;
+          for (let x = winW - 1; x >= 0; x--) {
+            const idx = row + x;
+            if (distIn[idx] > 0) {
+              let v = distIn[idx];
+              if (x < winW - 1 && distIn[idx + 1] + 1 < v) v = distIn[idx + 1] + 1;
+              if (y < winH - 1 && distIn[idx + winW] + 1 < v) v = distIn[idx + winW] + 1;
+              distIn[idx] = v;
+            }
+            if (distOut[idx] > 0) {
+              let v = distOut[idx];
+              if (x < winW - 1 && distOut[idx + 1] + 1 < v) v = distOut[idx + 1] + 1;
+              if (y < winH - 1 && distOut[idx + winW] + 1 < v) v = distOut[idx + winW] + 1;
+              distOut[idx] = v;
+            }
+          }
+        }
+
+        // 1. Mean color difference between 3px outer ring and 3px inner filled border
+        let outerR = 0, outerG = 0, outerB = 0, outerCount = 0;
+        let innerR = 0, innerG = 0, innerB = 0, innerCount = 0;
+
+        for (let i = 0; i < total; i++) {
+          const p4 = i * 4;
+          if (!binaryMask[i] && distOut[i] >= 1 && distOut[i] <= 3) {
+            outerR += origData[p4];
+            outerG += origData[p4 + 1];
+            outerB += origData[p4 + 2];
+            outerCount++;
+          } else if (binaryMask[i] && distIn[i] >= 1 && distIn[i] <= 3) {
+            innerR += filledData[p4];
+            innerG += filledData[p4 + 1];
+            innerB += filledData[p4 + 2];
+            innerCount++;
+          }
+        }
+
+        const clampShift = (d) => Math.max(-10, Math.min(10, d * 0.6));
+        const shiftR = (outerCount > 0 && innerCount > 0) ? clampShift(outerR / outerCount - innerR / innerCount) : 0;
+        const shiftG = (outerCount > 0 && innerCount > 0) ? clampShift(outerG / outerCount - innerG / innerCount) : 0;
+        const shiftB = (outerCount > 0 && innerCount > 0) ? clampShift(outerB / outerCount - innerB / innerCount) : 0;
+
+        // 2. Compare high-frequency std dev of outer ring vs filled interior (NO noise unless < 70%)
+        let ringHfSq = 0, ringHfCount = 0;
+        let fillHfSq = 0, fillHfCount = 0;
+
+        for (let y = 1; y < winH - 1; y++) {
+          const row = y * winW;
+          for (let x = 1; x < winW - 1; x++) {
+            const idx = row + x;
+            const src = binaryMask[idx] ? filledData : origData;
+            const p4 = idx * 4;
+            const lum = 0.299 * src[p4] + 0.587 * src[p4 + 1] + 0.114 * src[p4 + 2];
+            const lL = 0.299 * src[(idx - 1) * 4] + 0.587 * src[(idx - 1) * 4 + 1] + 0.114 * src[(idx - 1) * 4 + 2];
+            const lR = 0.299 * src[(idx + 1) * 4] + 0.587 * src[(idx + 1) * 4 + 1] + 0.114 * src[(idx + 1) * 4 + 2];
+            const lU = 0.299 * src[(idx - winW) * 4] + 0.587 * src[(idx - winW) * 4 + 1] + 0.114 * src[(idx - winW) * 4 + 2];
+            const lD = 0.299 * src[(idx + winW) * 4] + 0.587 * src[(idx + winW) * 4 + 1] + 0.114 * src[(idx + winW) * 4 + 2];
+            const hp = lum - 0.25 * (lL + lR + lU + lD);
+
+            if (!binaryMask[idx] && distOut[idx] >= 2 && distOut[idx] <= 6) {
+              ringHfSq += hp * hp;
+              ringHfCount++;
+            } else if (binaryMask[idx] && distIn[idx] >= 2) {
+              fillHfSq += hp * hp;
+              fillHfCount++;
+            }
+          }
+        }
+
+        const ringHfStd = ringHfCount > 8 ? Math.sqrt(ringHfSq / ringHfCount) : 0;
+        const fillHfStd = fillHfCount > 8 ? Math.sqrt(fillHfSq / fillHfCount) : ringHfStd;
+        const needsLightGrain = ringHfStd > 1.2 && fillHfStd < ringHfStd * 0.7;
+        const grainAmp = needsLightGrain ? Math.min(3.0, (ringHfStd - fillHfStd) * 0.7) : 0;
+        const rng = createSeededRng(seed ^ 0x9e3779b9);
+
+        // 3. Feather the outer 2px rim smoothly so logo glow is 100% replaced with zero visible edge
+        for (let i = 0; i < total; i++) {
+          if (!binaryMask[i]) continue;
+          const p4 = i * 4;
+          const d = distIn[i];
+          const alpha = d <= 1 ? 0.5 : (d === 2 ? 0.88 : 1.0);
+
+          const g = grainAmp > 0 ? (rng() * 2 - 1) * grainAmp : 0;
+          const fr = clampByte(filledData[p4] + shiftR + g);
+          const fg = clampByte(filledData[p4 + 1] + shiftG + g);
+          const fb = clampByte(filledData[p4 + 2] + shiftB + g);
+
+          const invA = 1 - alpha;
+          out[p4] = Math.round(origData[p4] * invA + fr * alpha);
+          out[p4 + 1] = Math.round(origData[p4 + 1] * invA + fg * alpha);
+          out[p4 + 2] = Math.round(origData[p4 + 2] * invA + fb * alpha);
+          out[p4 + 3] = origData[p4 + 3];
+        }
+
+        return out;
+      }
+
+      /**
+       * Fast diffusion fallback engine (previous method) operating on the binary mask.
+       */
+      function diffusionFallbackInpaint(origData, winW, winH, binaryMask, seed = 1337) {
+        const total = winW * winH;
+        const out = new Uint8ClampedArray(origData);
+        const maskedList = [];
+
+        let ringR = 0, ringG = 0, ringB = 0, ringCount = 0;
+        for (let y = 0; y < winH; y++) {
+          const row = y * winW;
+          for (let x = 0; x < winW; x++) {
+            const idx = row + x;
+            if (binaryMask[idx]) {
+              maskedList.push(idx);
+            } else {
+              const adj =
+                (x > 0 && binaryMask[idx - 1]) ||
+                (x < winW - 1 && binaryMask[idx + 1]) ||
+                (y > 0 && binaryMask[idx - winW]) ||
+                (y < winH - 1 && binaryMask[idx + winW]);
+              if (adj) {
+                const p4 = idx * 4;
+                ringR += origData[p4];
+                ringG += origData[p4 + 1];
+                ringB += origData[p4 + 2];
+                ringCount++;
+              }
+            }
+          }
+        }
+
+        const maskedCount = maskedList.length;
+        if (maskedCount === 0) return out;
+
+        const avgR = ringCount > 0 ? ringR / ringCount : 128;
+        const avgG = ringCount > 0 ? ringG / ringCount : 128;
+        const avgB = ringCount > 0 ? ringB / ringCount : 128;
+
+        const bufR = new Float32Array(total);
+        const bufG = new Float32Array(total);
+        const bufB = new Float32Array(total);
+        for (let i = 0; i < total; i++) {
+          if (binaryMask[i]) {
+            bufR[i] = avgR;
+            bufG[i] = avgG;
+            bufB[i] = avgB;
+          } else {
+            const p4 = i * 4;
+            bufR[i] = origData[p4];
+            bufG[i] = origData[p4 + 1];
+            bufB[i] = origData[p4 + 2];
+          }
+        }
+
+        const maxX = winW - 1;
+        const maxY = winH - 1;
+        const interiorList = [];
+        const edgeList = [];
+        for (let k = 0; k < maskedCount; k++) {
+          const idx = maskedList[k];
+          const py = (idx / winW) | 0;
+          const px = idx - py * winW;
+          if (px > 0 && px < maxX && py > 0 && py < maxY) {
+            interiorList.push(idx);
+          } else {
+            edgeList.push(idx);
+          }
+        }
+        const interiorOrder = new Int32Array(interiorList);
+        const edgeOrder = new Int32Array(edgeList);
+        const iterations = 100;
+        const settleStart = 88;
+        const omega = 1.65;
+
+        for (let iter = 0; iter < iterations; iter++) {
+          const w = iter < settleStart ? omega : 1.0;
+          const wQuarter = w * 0.25;
+          const oneMinusW = 1.0 - w;
+
+          for (let k = 0; k < interiorOrder.length; k++) {
+            const idx = interiorOrder[k];
+            bufR[idx] = bufR[idx] * oneMinusW + (bufR[idx - 1] + bufR[idx + 1] + bufR[idx - winW] + bufR[idx + winW]) * wQuarter;
+            bufG[idx] = bufG[idx] * oneMinusW + (bufG[idx - 1] + bufG[idx + 1] + bufG[idx - winW] + bufG[idx + winW]) * wQuarter;
+            bufB[idx] = bufB[idx] * oneMinusW + (bufB[idx - 1] + bufB[idx + 1] + bufB[idx - winW] + bufB[idx + winW]) * wQuarter;
+          }
+
+          for (let k = 0; k < edgeOrder.length; k++) {
+            const idx = edgeOrder[k];
+            const py = (idx / winW) | 0;
+            const px = idx - py * winW;
+            let sR = 0, sG = 0, sB = 0, cnt = 0;
+            if (px > 0)    { const n = idx - 1;    sR += bufR[n]; sG += bufG[n]; sB += bufB[n]; cnt++; }
+            if (px < maxX) { const n = idx + 1;    sR += bufR[n]; sG += bufG[n]; sB += bufB[n]; cnt++; }
+            if (py > 0)    { const n = idx - winW; sR += bufR[n]; sG += bufG[n]; sB += bufB[n]; cnt++; }
+            if (py < maxY) { const n = idx + winW; sR += bufR[n]; sG += bufG[n]; sB += bufB[n]; cnt++; }
+            const inv = 1 / cnt;
+            bufR[idx] += w * (sR * inv - bufR[idx]);
+            bufG[idx] += w * (sG * inv - bufG[idx]);
+            bufB[idx] += w * (sB * inv - bufB[idx]);
+          }
+        }
+
+        const filled = new Uint8ClampedArray(origData);
+        for (let k = 0; k < maskedCount; k++) {
+          const idx = maskedList[k];
+          const p4 = idx * 4;
+          filled[p4] = clampByte(Math.round(bufR[idx]));
+          filled[p4 + 1] = clampByte(Math.round(bufG[idx]));
+          filled[p4 + 2] = clampByte(Math.round(bufB[idx]));
+        }
+
+        return blendRegion(origData, filled, winW, winH, binaryMask, seed);
+      }
+
+      /**
+       * Unified pure removal pipeline executed inside the Web Worker (or directly in unit tests).
+       * removeWatermarkCore(regionImageData, W, H, params)
+       */
+      function removeWatermarkCore(regionData, winW, winH, W, H, params) {
+        const region = params.region || computeRegion(W, H, params.wm);
+        const maskGrow = params.maskGrow ?? DEFAULT_MASK_GROW;
+        const quality = params.quality || DEFAULT_QUALITY;
+        const seed = ((W * 73856093) ^ (H * 19349663) ^ Math.round(region.centerX * 83492791) ^ (maskGrow * 2654435761)) >>> 0;
+
+        const mask = buildMask(regionData, winW, winH, region, maskGrow);
+
+        // Count mask pixels
+        let maskPixels = 0;
+        for (let i = 0; i < mask.length; i++) maskPixels += mask[i];
+
+        if (maskPixels === 0) {
+          return {
+            outputData: new Uint8ClampedArray(regionData),
+            mask,
+            usedFallback: quality === 'patch',
+            maskPixels: 0
+          };
+        }
+
+        if (quality === 'fast') {
+          const outputData = diffusionFallbackInpaint(regionData, winW, winH, mask, seed);
+          return { outputData, mask, usedFallback: false, maskPixels };
+        }
+
+        try {
+          const { filledData } = criminisiInpaint(regionData, winW, winH, mask, seed);
+          const outputData = blendRegion(regionData, filledData, winW, winH, mask, seed);
+          return { outputData, mask, usedFallback: false, maskPixels };
+        } catch (_err) {
+          const outputData = diffusionFallbackInpaint(regionData, winW, winH, mask, seed);
+          return { outputData, mask, usedFallback: true, maskPixels };
+        }
+      }
+
+      // ============================================================
+      // Inline Blob Web Worker Runner (keeps tool 100% single-file)
+      // ============================================================
+
+      let sharedWorker = null;
+      let sharedWorkerUrl = null;
+      let workerJobId = 1;
+
+      function createEngineWorker() {
+        const workerSource = `
+          'use strict';
+          const DEFAULT_WM = ${JSON.stringify(DEFAULT_WM)};
+          const DEFAULT_MASK_GROW = ${DEFAULT_MASK_GROW};
+          const DEFAULT_QUALITY = ${JSON.stringify(DEFAULT_QUALITY)};
+          const REGION_PADDING = ${REGION_PADDING};
+          const SOURCE_SCALE = ${SOURCE_SCALE};
+          const WM = { ...DEFAULT_WM };
+
+          ${createSeededRng.toString()}
+          ${clampByte.toString()}
+          ${computeRegion.toString()}
+          ${computeLocalMedianLuma.toString()}
+          ${dilateMask.toString()}
+          ${buildMask.toString()}
+          ${findBestPatch.toString()}
+          ${criminisiInpaint.toString()}
+          ${blendRegion.toString()}
+          ${diffusionFallbackInpaint.toString()}
+          ${removeWatermarkCore.toString()}
+
+          self.onmessage = function(e) {
+            const { jobId, buffer, winW, winH, W, H, params } = e.data;
+            try {
+              const regionData = new Uint8ClampedArray(buffer);
+              const result = removeWatermarkCore(regionData, winW, winH, W, H, params);
+              self.postMessage(
+                {
+                  jobId,
+                  ok: true,
+                  outputBuffer: result.outputData.buffer,
+                  maskBuffer: result.mask.buffer,
+                  usedFallback: result.usedFallback,
+                  maskPixels: result.maskPixels
+                },
+                [result.outputData.buffer, result.mask.buffer]
+              );
+            } catch (err) {
+              self.postMessage({
+                jobId,
+                ok: false,
+                error: err && err.message ? err.message : 'Worker processing failed'
+              });
+            }
+          };
+        `;
+
+        const blob = new Blob([workerSource], { type: 'application/javascript' });
+        sharedWorkerUrl = URL.createObjectURL(blob);
+        return new Worker(sharedWorkerUrl);
+      }
+
+      function resetWorker() {
+        if (sharedWorker) {
+          sharedWorker.terminate();
+          sharedWorker = null;
+        }
+        if (sharedWorkerUrl) {
+          URL.revokeObjectURL(sharedWorkerUrl);
+          sharedWorkerUrl = null;
+        }
+      }
+
+      /**
+       * Execute region inpainting in an inline Blob Web Worker with a 5-second safety timeout.
+       * Automatically falls back to Fast diffusion mode if patch mode errors or times out.
+       */
+      function runInWorker(regionImageData, W, H, params) {
+        return new Promise((resolve) => {
+          const origCopy = new Uint8ClampedArray(regionImageData.data);
+          const winW = regionImageData.width;
+          const winH = regionImageData.height;
+
+          function fallbackLocally() {
+            const res = removeWatermarkCore(origCopy, winW, winH, W, H, {
+              ...params,
+              quality: 'fast'
+            });
+            resolve({
+              outputData: res.outputData,
+              mask: res.mask,
+              usedFallback: params.quality === 'patch',
+              maskPixels: res.maskPixels
+            });
+          }
+
+          if (typeof Worker === 'undefined') {
+            try {
+              resolve(removeWatermarkCore(origCopy, winW, winH, W, H, params));
+            } catch (_e) {
+              fallbackLocally();
+            }
+            return;
+          }
+
+          if (!sharedWorker) {
+            try {
+              sharedWorker = createEngineWorker();
+            } catch (_e) {
+              fallbackLocally();
+              return;
+            }
+          }
+
+          const jobId = workerJobId++;
+          let settled = false;
+
+          const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            resetWorker();
+            fallbackLocally();
+          }, WORKER_TIMEOUT_MS);
+
+          const onMessage = (e) => {
+            if (!e.data || e.data.jobId !== jobId) return;
+            cleanup();
+            if (e.data.ok) {
+              resolve({
+                outputData: new Uint8ClampedArray(e.data.outputBuffer),
+                mask: new Uint8Array(e.data.maskBuffer),
+                usedFallback: Boolean(e.data.usedFallback),
+                maskPixels: e.data.maskPixels
+              });
+            } else {
+              fallbackLocally();
+            }
+          };
+
+          const onError = () => {
+            cleanup();
+            resetWorker();
+            fallbackLocally();
+          };
+
+          function cleanup() {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (sharedWorker) {
+              sharedWorker.removeEventListener('message', onMessage);
+              sharedWorker.removeEventListener('error', onError);
+            }
+          }
+
+          sharedWorker.addEventListener('message', onMessage);
+          sharedWorker.addEventListener('error', onError);
+
+          const transferCopy = new Uint8ClampedArray(origCopy);
+          sharedWorker.postMessage(
+            {
+              jobId,
+              buffer: transferCopy.buffer,
+              winW,
+              winH,
+              W,
+              H,
+              params
+            },
+            [transferCopy.buffer]
+          );
+        });
+      }
+
+      // ============================================================
+      // Self-Contained Pure JS ZIP Archive Builder (STORE + CRC32)
+      // Lossless PNGs are already Deflate-compressed, so STORE is
+      // instant, zero-dependency, and 100% spec-compliant.
+      // ============================================================
+
+      const CRC32_TABLE = (() => {
+        const table = new Uint32Array(256);
+        for (let i = 0; i < 256; i++) {
+          let c = i;
+          for (let k = 0; k < 8; k++) {
+            c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+          }
+          table[i] = c >>> 0;
+        }
+        return table;
+      })();
+
+      function crc32(bytes) {
+        let crc = 0xffffffff;
+        for (let i = 0; i < bytes.length; i++) {
+          crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+      }
+
+      function buildZipBytes(entries) {
+        const encoder = new TextEncoder();
+        const localParts = [];
+        const centralParts = [];
+        let offset = 0;
+
+        for (const entry of entries) {
+          const nameBytes = encoder.encode(entry.name);
+          const data = entry.data;
+          const crc = crc32(data);
+          const size = data.length;
+
+          // Local file header (30 bytes + name)
+          const lh = new Uint8Array(30 + nameBytes.length);
+          const lv = new DataView(lh.buffer);
+          lv.setUint32(0, 0x04034b50, true);
+          lv.setUint16(4, 20, true);
+          lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+          lv.setUint16(8, 0, true);      // STORE
+          lv.setUint16(10, 0, true);
+          lv.setUint16(12, 0, true);
+          lv.setUint32(14, crc, true);
+          lv.setUint32(18, size, true);
+          lv.setUint32(22, size, true);
+          lv.setUint16(26, nameBytes.length, true);
+          lv.setUint16(28, 0, true);
+          lh.set(nameBytes, 30);
+
+          localParts.push(lh, data);
+
+          // Central directory header (46 bytes + name)
+          const ch = new Uint8Array(46 + nameBytes.length);
+          const cv = new DataView(ch.buffer);
+          cv.setUint32(0, 0x02014b50, true);
+          cv.setUint16(4, 20, true);
+          cv.setUint16(6, 20, true);
+          cv.setUint16(8, 0x0800, true);
+          cv.setUint16(10, 0, true);
+          cv.setUint16(12, 0, true);
+          cv.setUint16(14, 0, true);
+          cv.setUint32(16, crc, true);
+          cv.setUint32(20, size, true);
+          cv.setUint32(24, size, true);
+          cv.setUint16(28, nameBytes.length, true);
+          cv.setUint16(30, 0, true);
+          cv.setUint16(32, 0, true);
+          cv.setUint16(34, 0, true);
+          cv.setUint16(36, 0, true);
+          cv.setUint32(38, 0, true);
+          cv.setUint32(42, offset, true);
+          ch.set(nameBytes, 46);
+
+          centralParts.push(ch);
+          offset += lh.length + data.length;
+        }
+
+        let centralSize = 0;
+        for (const c of centralParts) centralSize += c.length;
+
+        const eocd = new Uint8Array(22);
+        const ev = new DataView(eocd.buffer);
+        ev.setUint32(0, 0x06054b50, true);
+        ev.setUint16(4, 0, true);
+        ev.setUint16(6, 0, true);
+        ev.setUint16(8, entries.length, true);
+        ev.setUint16(10, entries.length, true);
+        ev.setUint32(12, centralSize, true);
+        ev.setUint32(16, offset, true);
+        ev.setUint16(20, 0, true);
+
+        const totalSize = offset + centralSize + eocd.length;
+        const out = new Uint8Array(totalSize);
+        let pos = 0;
+        for (const p of localParts) { out.set(p, pos); pos += p.length; }
+        for (const c of centralParts) { out.set(c, pos); pos += c.length; }
+        out.set(eocd, pos);
+        return out;
+      }
+
+      // ============================================================
+      // Application State & DOM References
+      // ============================================================
+      const state = {
+        items: [], // { id, name, width, height, isSquare, origCanvas, cleanCanvas, maskCanvas, region, durationMs, statusLabel, usedFallback, thumbUrl, dirty }
+        activeId: null,
+        viewMode: 'slider', // 'slider' | 'side'
+        splitRatio: 0.5,
+        zoom4x: false,
+        showDetectedArea: false,
+        showMask: false,
+        maskGrow: DEFAULT_MASK_GROW,
+        quality: DEFAULT_QUALITY,
+        nextId: 1,
+        debounceTimer: null,
+        processingToken: 0
+      };
+
+      const dom = {
+        introSection: document.getElementById('introSection'),
+        dropZone: document.getElementById('dropZone'),
+        dropTitle: document.getElementById('dropTitle'),
+        dropSub: document.getElementById('dropSub'),
+        fileInput: document.getElementById('fileInput'),
+        chooseBtn: document.getElementById('chooseBtn'),
+        sampleBtn: document.getElementById('sampleBtn'),
+        processingBar: document.getElementById('processingBar'),
+        processingText: document.getElementById('processingText'),
+        workspace: document.getElementById('workspace'),
+        activeFileName: document.getElementById('activeFileName'),
+        activeDims: document.getElementById('activeDims'),
+        activeTime: document.getElementById('activeTime'),
+        activeStatus: document.getElementById('activeStatus'),
+        aspectWarning: document.getElementById('aspectWarning'),
+        modeSliderBtn: document.getElementById('modeSliderBtn'),
+        modeSideBtn: document.getElementById('modeSideBtn'),
+        zoom4xBtn: document.getElementById('zoom4xBtn'),
+        showBoxToggle: document.getElementById('showBoxToggle'),
+        showMaskToggle: document.getElementById('showMaskToggle'),
+        downloadActiveBtn: document.getElementById('downloadActiveBtn'),
+        topDownloadZipBtn: document.getElementById('topDownloadZipBtn'),
+        compareStage: document.getElementById('compareStage'),
+        compareCanvas: document.getElementById('compareCanvas'),
+        compareDivider: document.getElementById('compareDivider'),
+        compareHandle: document.getElementById('compareHandle'),
+        sliderLeftLabel: document.getElementById('sliderLeftLabel'),
+        sliderRightLabel: document.getElementById('sliderRightLabel'),
+        sideBySide: document.getElementById('sideBySide'),
+        beforeCanvas: document.getElementById('beforeCanvas'),
+        afterCanvas: document.getElementById('afterCanvas'),
+        sideBeforeLabel: document.getElementById('sideBeforeLabel'),
+        sideAfterLabel: document.getElementById('sideAfterLabel'),
+        fineTuneToggle: document.getElementById('fineTuneToggle'),
+        fineTuneBody: document.getElementById('fineTuneBody'),
+        wmSummaryText: document.getElementById('wmSummaryText'),
+        sliderX: document.getElementById('sliderX'),
+        sliderY: document.getElementById('sliderY'),
+        sliderSize: document.getElementById('sliderSize'),
+        sliderGrow: document.getElementById('sliderGrow'),
+        valX: document.getElementById('valX'),
+        valY: document.getElementById('valY'),
+        valSize: document.getElementById('valSize'),
+        valGrow: document.getElementById('valGrow'),
+        qualitySelect: document.getElementById('qualitySelect'),
+        resetWmBtn: document.getElementById('resetWmBtn'),
+        reprocessAllBtn: document.getElementById('reprocessAllBtn'),
+        batchSection: document.getElementById('batchSection'),
+        batchTitle: document.getElementById('batchTitle'),
+        thumbGrid: document.getElementById('thumbGrid'),
+        clearAllBtn: document.getElementById('clearAllBtn'),
+        downloadAllBtn: document.getElementById('downloadAllBtn'),
+        downloadZipBtn: document.getElementById('downloadZipBtn')
+      };
+
+      // ============================================================
+      // Image Loading & Async Worker Processing
+      // ============================================================
+
+      function loadImage(file) {
+        return new Promise((resolve, reject) => {
+          const url = URL.createObjectURL(file);
+          const img = new Image();
+          img.decoding = 'async';
+
+          img.onload = () => {
+            try {
+              const width = img.naturalWidth || img.width;
+              const height = img.naturalHeight || img.height;
+              const origCanvas = document.createElement('canvas');
+              origCanvas.width = width;
+              origCanvas.height = height;
+              const ctx = origCanvas.getContext('2d', { willReadFrequently: true });
+              ctx.drawImage(img, 0, 0, width, height);
+              URL.revokeObjectURL(url);
+              resolve({
+                name: file.name || 'image.png',
+                width,
+                height,
+                isSquare: width === height,
+                origCanvas
+              });
+            } catch (err) {
+              URL.revokeObjectURL(url);
+              reject(err);
+            }
+          };
+
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            reject(new Error(`Could not decode image: ${file.name}`));
+          };
+
+          img.src = url;
+        });
+      }
+
+      /**
+       * Build a lightweight semi-transparent red overlay canvas matching the source window mask.
+       */
+      function buildMaskOverlayCanvas(mask, winW, winH) {
+        const c = document.createElement('canvas');
+        c.width = winW;
+        c.height = winH;
+        const ctx = c.getContext('2d');
+        const imgData = ctx.createImageData(winW, winH);
+        const d = imgData.data;
+        for (let i = 0; i < mask.length; i++) {
+          if (mask[i]) {
+            const p4 = i * 4;
+            d[p4] = 220;
+            d[p4 + 1] = 38;
+            d[p4 + 2] = 38;
+            d[p4 + 3] = 128; // semi-transparent red
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        return c;
+      }
+
+      /**
+       * Main pipeline entry point: extracts ONLY the ~3x source window ImageData,
+       * runs texture-preserving Criminisi inpainting (or fast diffusion) in the Web Worker,
+       * and writes ONLY the filled region back onto the original-resolution clean canvas.
+       */
+      async function removeWatermark(item) {
+        const t0 = performance.now();
+        const { width, height, origCanvas } = item;
+
+        if (!item.cleanCanvas) {
+          item.cleanCanvas = document.createElement('canvas');
+          item.cleanCanvas.width = width;
+          item.cleanCanvas.height = height;
+        }
+
+        const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
+        const cleanCtx = item.cleanCanvas.getContext('2d', { willReadFrequently: true });
+        cleanCtx.drawImage(origCanvas, 0, 0);
+
+        const region = computeRegion(width, height, WM);
+        const regionImageData = origCtx.getImageData(
+          region.winX,
+          region.winY,
+          region.winW,
+          region.winH
+        );
+
+        const res = await runInWorker(regionImageData, width, height, {
+          wm: { ...WM },
+          region,
+          maskGrow: state.maskGrow,
+          quality: state.quality
+        });
+
+        const outImageData = new ImageData(res.outputData, region.winW, region.winH);
+        cleanCtx.putImageData(outImageData, region.winX, region.winY);
+
+        // Release previous mask overlay canvas before assigning new one
+        if (item.maskCanvas) {
+          item.maskCanvas.width = 0;
+          item.maskCanvas.height = 0;
+        }
+        item.maskCanvas = buildMaskOverlayCanvas(res.mask, region.winW, region.winH);
+        item.region = region;
+        item.durationMs = Math.max(1, Math.round(performance.now() - t0));
+        item.usedFallback = res.usedFallback;
+        item.statusLabel = res.usedFallback
+          ? 'Done (fallback)'
+          : (state.quality === 'patch' ? 'Done · Texture patch' : 'Done · Fast');
+        item.dirty = false;
+
+        updateThumbnail(item);
+        return item;
+      }
+
+      function updateThumbnail(item) {
+        const size = 240;
+        const thumbCanvas = document.createElement('canvas');
+        thumbCanvas.width = size;
+        thumbCanvas.height = size;
+        const tctx = thumbCanvas.getContext('2d');
+        const scale = Math.max(size / item.width, size / item.height);
+        const dw = item.width * scale;
+        const dh = item.height * scale;
+        tctx.drawImage(item.cleanCanvas, (size - dw) / 2, (size - dh) / 2, dw, dh);
+        item.thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.85);
+        thumbCanvas.width = 0;
+        thumbCanvas.height = 0;
+      }
+
+      // ============================================================
+      // Preview Rendering (1x & 4x Zoom, Detected Area & Red Mask)
+      // ============================================================
+
+      function getCropRect(item) {
+        if (!state.zoom4x || !item.region) {
+          return { sx: 0, sy: 0, sw: item.width, sh: item.height };
+        }
+        // 4x crop centered on the watermark region
+        const cropSide = Math.max(32, Math.round(Math.min(item.width, item.height) / 4));
+        const sw = Math.min(item.width, cropSide);
+        const sh = Math.min(item.height, cropSide);
+        let sx = Math.round(item.region.centerX - sw / 2);
+        let sy = Math.round(item.region.centerY - sh / 2);
+        sx = Math.max(0, Math.min(item.width - sw, sx));
+        sy = Math.max(0, Math.min(item.height - sh, sy));
+        return { sx, sy, sw, sh };
+      }
+
+      function drawOverlays(ctx, item, crop, pw, ph) {
+        const scaleX = pw / crop.sw;
+        const scaleY = ph / crop.sh;
+        const region = item.region;
+        if (!region) return;
+
+        if (state.showMask && item.maskCanvas) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = !state.zoom4x;
+          const dx = (region.winX - crop.sx) * scaleX;
+          const dy = (region.winY - crop.sy) * scaleY;
+          const dw = region.winW * scaleX;
+          const dh = region.winH * scaleY;
+          ctx.drawImage(item.maskCanvas, dx, dy, dw, dh);
+          ctx.restore();
+        }
+
+        if (state.showDetectedArea) {
+          ctx.save();
+          ctx.strokeStyle = '#dc2626';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(
+            Math.round((region.x - crop.sx) * scaleX) + 0.5,
+            Math.round((region.y - crop.sy) * scaleY) + 0.5,
+            Math.round(region.w * scaleX),
+            Math.round(region.h * scaleY)
+          );
+          ctx.restore();
+        }
+      }
+
+      function getPreviewDimensions(sw, sh, maxEdge) {
+        const ratio = Math.min(1, maxEdge / Math.max(sw, sh));
+        const pw = Math.max(1, Math.round(sw * ratio));
+        const ph = Math.max(1, Math.round(sh * ratio));
+        return { pw, ph };
+      }
+
+      function renderPreview() {
+        const item = getActiveItem();
+        if (!item || !item.cleanCanvas) return;
+
+        dom.activeFileName.textContent = item.name;
+        dom.activeDims.textContent = `${item.width} × ${item.height}`;
+        dom.activeTime.textContent = `${item.durationMs} ms`;
+        dom.activeStatus.textContent = item.statusLabel || 'Done';
+        dom.activeStatus.className = item.usedFallback ? 'status-fallback' : 'status-ok';
+        dom.aspectWarning.classList.toggle('visible', !item.isSquare);
+
+        const isSlider = state.viewMode === 'slider';
+        dom.compareStage.classList.toggle('hidden', !isSlider);
+        dom.sideBySide.classList.toggle('active', !isSlider);
+        dom.modeSliderBtn.setAttribute('aria-pressed', String(isSlider));
+        dom.modeSideBtn.setAttribute('aria-pressed', String(!isSlider));
+        dom.zoom4xBtn.setAttribute('aria-pressed', String(state.zoom4x));
+
+        const zoomTag = state.zoom4x ? ' (4×)' : '';
+        dom.sliderLeftLabel.textContent = `Before${zoomTag}`;
+        dom.sliderRightLabel.textContent = `After${zoomTag}`;
+        dom.sideBeforeLabel.textContent = `Before${zoomTag}`;
+        dom.sideAfterLabel.textContent = `After${zoomTag}`;
+
+        const crop = getCropRect(item);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        if (isSlider) {
+          const maxEdge = Math.round(680 * dpr);
+          const { pw, ph } = state.zoom4x
+            ? { pw: maxEdge, ph: Math.round(maxEdge * (crop.sh / crop.sw)) }
+            : getPreviewDimensions(crop.sw, crop.sh, maxEdge);
+          const canvas = dom.compareCanvas;
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw;
+            canvas.height = ph;
+          }
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, pw, ph);
+          ctx.imageSmoothingEnabled = !state.zoom4x;
+
+          ctx.drawImage(item.cleanCanvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, pw, ph);
+
+          const splitX = Math.round(pw * state.splitRatio);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, splitX, ph);
+          ctx.clip();
+          ctx.drawImage(item.origCanvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, pw, ph);
+          ctx.restore();
+
+          drawOverlays(ctx, item, crop, pw, ph);
+
+          const pct = `${(state.splitRatio * 100).toFixed(2)}%`;
+          dom.compareDivider.style.left = pct;
+          dom.compareHandle.style.left = pct;
+          dom.compareHandle.setAttribute('aria-valuenow', String(Math.round(state.splitRatio * 100)));
+        } else {
+          const maxEdge = Math.round(520 * dpr);
+          const { pw, ph } = state.zoom4x
+            ? { pw: maxEdge, ph: Math.round(maxEdge * (crop.sh / crop.sw)) }
+            : getPreviewDimensions(crop.sw, crop.sh, maxEdge);
+
+          [
+            [dom.beforeCanvas, item.origCanvas],
+            [dom.afterCanvas, item.cleanCanvas]
+          ].forEach(([canvas, source]) => {
+            if (canvas.width !== pw || canvas.height !== ph) {
+              canvas.width = pw;
+              canvas.height = ph;
+            }
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, pw, ph);
+            ctx.imageSmoothingEnabled = !state.zoom4x;
+            ctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, pw, ph);
+            drawOverlays(ctx, item, crop, pw, ph);
+          });
+        }
+      }
+
+      // ============================================================
+      // Export / Download (Individual PNG + Batch ZIP)
+      // ============================================================
+
+      function getCleanFilename(originalName) {
+        const dotIdx = originalName.lastIndexOf('.');
+        const base = dotIdx > 0 ? originalName.slice(0, dotIdx) : originalName;
+        return `${base}_clean.png`;
+      }
+
+      function canvasToPngBlob(canvas) {
+        return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
+      }
+
+      function triggerBlobDownload(blob, filename) {
+        return new Promise((resolve) => {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => {
+            URL.revokeObjectURL(url);
+            resolve();
+          }, 300);
+        });
+      }
+
+      async function downloadImage(item) {
+        if (!item) return;
+        if (item.dirty) {
+          await removeWatermark(item);
+          renderBatchGrid();
+        }
+        const blob = await canvasToPngBlob(item.cleanCanvas);
+        if (!blob) return;
+        await triggerBlobDownload(blob, getCleanFilename(item.name));
+      }
+
+      async function downloadAllPngs() {
+        if (state.items.length === 0) return;
+        dom.downloadAllBtn.disabled = true;
+        try {
+          for (let i = 0; i < state.items.length; i++) {
+            await downloadImage(state.items[i]);
+            if (i < state.items.length - 1) {
+              await new Promise((r) => setTimeout(r, 140));
+            }
+          }
+        } finally {
+          dom.downloadAllBtn.disabled = false;
+        }
+      }
+
+      async function downloadAllZip() {
+        if (state.items.length === 0) return;
+        dom.downloadZipBtn.disabled = true;
+        dom.topDownloadZipBtn.disabled = true;
+        setProcessing(true, 'Building lossless PNG archive…');
+        try {
+          const usedNames = new Set();
+          const entries = [];
+          for (let i = 0; i < state.items.length; i++) {
+            const item = state.items[i];
+            if (item.dirty) {
+              setProcessing(true, `Processing ${i + 1} of ${state.items.length} before ZIP…`);
+              await removeWatermark(item);
+            }
+            const blob = await canvasToPngBlob(item.cleanCanvas);
+            if (!blob) continue;
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            let name = getCleanFilename(item.name);
+            let suffix = 2;
+            while (usedNames.has(name)) {
+              name = getCleanFilename(item.name).replace(/_clean\.png$/, `_${suffix}_clean.png`);
+              suffix++;
+            }
+            usedNames.add(name);
+            entries.push({ name, data: bytes });
+          }
+          if (entries.length > 0) {
+            const zipBytes = buildZipBytes(entries);
+            const zipBlob = new Blob([zipBytes], { type: 'application/zip' });
+            await triggerBlobDownload(zipBlob, 'sparkleclean_batch.zip');
+          }
+        } finally {
+          setProcessing(false);
+          dom.downloadZipBtn.disabled = false;
+          dom.topDownloadZipBtn.disabled = false;
+          renderBatchGrid();
+        }
+      }
+
+      // ============================================================
+      // Batch Queue, UI Updates & Re-process All
+      // ============================================================
+
+      function getActiveItem() {
+        return state.items.find((it) => it.id === state.activeId) || null;
+      }
+
+      function updateLayoutVisibility() {
+        const hasItems = state.items.length > 0;
+        dom.workspace.classList.toggle('visible', hasItems);
+        dom.dropZone.classList.toggle('compact', hasItems);
+        dom.introSection.hidden = hasItems;
+        dom.topDownloadZipBtn.hidden = state.items.length < 2;
+        dom.batchSection.classList.toggle('visible', hasItems);
+
+        if (hasItems) {
+          dom.dropTitle.textContent = 'Add more images';
+          dom.dropSub.textContent = 'Drop PNG, JPG, or WEBP files here to append to this batch';
+          dom.chooseBtn.textContent = 'Add images';
+          dom.sampleBtn.hidden = true;
+        } else {
+          dom.dropTitle.textContent = 'Drop square images here';
+          dom.dropSub.textContent = 'PNG, JPG, or WEBP · Multiple files supported · Original resolution preserved';
+          dom.chooseBtn.textContent = 'Choose images';
+          dom.sampleBtn.hidden = false;
+        }
+      }
+
+      function renderBatchGrid() {
+        const count = state.items.length;
+        dom.batchTitle.textContent = count === 1 ? '1 image ready' : `${count} images ready`;
+        dom.downloadAllBtn.hidden = count < 2;
+        dom.downloadZipBtn.hidden = count < 1;
+        dom.topDownloadZipBtn.hidden = count < 2;
+
+        dom.thumbGrid.innerHTML = '';
+        for (const item of state.items) {
+          const card = document.createElement('article');
+          card.className = `thumb-card${item.id === state.activeId ? ' active' : ''}`;
+
+          const selectBtn = document.createElement('button');
+          selectBtn.type = 'button';
+          selectBtn.className = 'thumb-select';
+          selectBtn.setAttribute('aria-label', `Preview ${item.name}`);
+          selectBtn.addEventListener('click', async () => {
+            state.activeId = item.id;
+            if (item.dirty) {
+              setProcessing(true, `Processing ${item.name}…`);
+              await removeWatermark(item);
+              setProcessing(false);
+            }
+            renderPreview();
+            renderBatchGrid();
+          });
+
+          const img = document.createElement('img');
+          img.src = item.thumbUrl;
+          img.alt = `Cleaned preview of ${item.name}`;
+          selectBtn.appendChild(img);
+
+          const info = document.createElement('div');
+          info.className = 'thumb-info';
+
+          const nameEl = document.createElement('div');
+          nameEl.className = 'thumb-name';
+          nameEl.title = item.name;
+          nameEl.textContent = item.name;
+
+          const metaEl = document.createElement('div');
+          metaEl.className = 'thumb-meta tabular';
+          metaEl.textContent = `${item.width}×${item.height} · ${item.durationMs} ms`;
+
+          const statusEl = document.createElement('div');
+          statusEl.className = `thumb-status ${item.usedFallback ? 'status-fallback' : 'status-ok'}`;
+          statusEl.textContent = item.dirty ? 'Needs re-process' : (item.statusLabel || 'Done');
+
+          info.appendChild(nameEl);
+          info.appendChild(metaEl);
+          info.appendChild(statusEl);
+
+          if (!item.isSquare) {
+            const warnEl = document.createElement('div');
+            warnEl.className = 'thumb-warn';
+            warnEl.textContent = 'Expected 1:1 image';
+            info.appendChild(warnEl);
+          }
+
+          const actions = document.createElement('div');
+          actions.className = 'thumb-actions';
+
+          const dlBtn = document.createElement('button');
+          dlBtn.type = 'button';
+          dlBtn.className = 'btn btn-secondary';
+          dlBtn.textContent = 'Download';
+          dlBtn.setAttribute('aria-label', `Download ${item.name}`);
+          dlBtn.addEventListener('click', () => downloadImage(item));
+
+          const removeBtn = document.createElement('button');
+          removeBtn.type = 'button';
+          removeBtn.className = 'btn btn-ghost thumb-remove';
+          removeBtn.setAttribute('aria-label', `Remove ${item.name}`);
+          removeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+          removeBtn.addEventListener('click', () => removeItem(item.id));
+
+          actions.appendChild(dlBtn);
+          actions.appendChild(removeBtn);
+          info.appendChild(actions);
+
+          card.appendChild(selectBtn);
+          card.appendChild(info);
+          dom.thumbGrid.appendChild(card);
+        }
+      }
+
+      function releaseItemMemory(item) {
+        if (item.origCanvas) { item.origCanvas.width = 0; item.origCanvas.height = 0; }
+        if (item.cleanCanvas) { item.cleanCanvas.width = 0; item.cleanCanvas.height = 0; }
+        if (item.maskCanvas) { item.maskCanvas.width = 0; item.maskCanvas.height = 0; }
+      }
+
+      function removeItem(id) {
+        const idx = state.items.findIndex((it) => it.id === id);
+        if (idx === -1) return;
+        const [removed] = state.items.splice(idx, 1);
+        releaseItemMemory(removed);
+
+        if (state.activeId === id) {
+          state.activeId = state.items[Math.min(idx, state.items.length - 1)]?.id ?? null;
+        }
+        updateLayoutVisibility();
+        if (state.activeId !== null) {
+          renderPreview();
+        }
+        renderBatchGrid();
+      }
+
+      function clearAll() {
+        for (const item of state.items) {
+          releaseItemMemory(item);
+        }
+        state.items = [];
+        state.activeId = null;
+        dom.fileInput.value = '';
+        updateLayoutVisibility();
+        renderBatchGrid();
+      }
+
+      function setProcessing(visible, text = 'Processing images…') {
+        dom.processingText.textContent = text;
+        dom.processingBar.classList.toggle('visible', visible);
+      }
+
+      async function handleFiles(fileList) {
+        const files = Array.from(fileList || []).filter((f) =>
+          /^image\/(png|jpeg|webp)$/i.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name)
+        );
+        if (files.length === 0) return;
+
+        setProcessing(true, `Processing ${files.length} image${files.length > 1 ? 's' : ''}…`);
+
+        let firstNewId = null;
+        for (let i = 0; i < files.length; i++) {
+          setProcessing(true, `Processing ${i + 1} of ${files.length}: ${files[i].name}`);
+          try {
+            const loaded = await loadImage(files[i]);
+            const item = {
+              id: state.nextId++,
+              ...loaded,
+              cleanCanvas: null,
+              maskCanvas: null,
+              region: null,
+              durationMs: 0,
+              statusLabel: 'Done',
+              usedFallback: false,
+              thumbUrl: '',
+              dirty: true
+            };
+            await removeWatermark(item);
+            state.items.push(item);
+            if (firstNewId === null) firstNewId = item.id;
+            state.activeId = firstNewId;
+            updateLayoutVisibility();
+            renderPreview();
+            renderBatchGrid();
+          } catch (err) {
+            console.error(err);
+          }
+        }
+
+        setProcessing(false);
+        updateLayoutVisibility();
+        renderPreview();
+        renderBatchGrid();
+      }
+
+      async function reprocessAll() {
+        if (state.items.length === 0) return;
+        const token = ++state.processingToken;
+        dom.reprocessAllBtn.disabled = true;
+        try {
+          for (let i = 0; i < state.items.length; i++) {
+            if (token !== state.processingToken) return;
+            const item = state.items[i];
+            setProcessing(true, `Re-processing ${i + 1} of ${state.items.length}: ${item.name}`);
+            await removeWatermark(item);
+            if (item.id === state.activeId) {
+              renderPreview();
+            }
+            renderBatchGrid();
+          }
+        } finally {
+          if (token === state.processingToken) {
+            setProcessing(false);
+          }
+          dom.reprocessAllBtn.disabled = false;
+        }
+      }
+
+      // ============================================================
+      // Fine-Tune Controls (Debounced Async Worker Re-processing)
+      // ============================================================
+
+      function syncWmControls() {
+        dom.sliderX.value = WM.cx.toFixed(3);
+        dom.sliderY.value = WM.cy.toFixed(3);
+        dom.sliderSize.value = WM.size.toFixed(3);
+        dom.sliderGrow.value = String(state.maskGrow);
+        dom.valX.textContent = WM.cx.toFixed(3);
+        dom.valY.textContent = WM.cy.toFixed(3);
+        dom.valSize.textContent = WM.size.toFixed(3);
+        dom.valGrow.textContent = `${state.maskGrow} px`;
+        dom.qualitySelect.value = state.quality;
+        dom.wmSummaryText.textContent =
+          `X ${WM.cx.toFixed(3)} · Y ${WM.cy.toFixed(3)} · Size ${WM.size.toFixed(3)} · Grow ${state.maskGrow}px`;
+      }
+
+      function scheduleReprocessActive(immediate = false) {
+        for (const item of state.items) {
+          item.dirty = true;
+        }
+        clearTimeout(state.debounceTimer);
+
+        const run = async () => {
+          const active = getActiveItem();
+          if (!active) return;
+          const token = ++state.processingToken;
+          setProcessing(true, `Updating ${active.name}…`);
+          await removeWatermark(active);
+          if (token !== state.processingToken) return;
+          setProcessing(false);
+          renderPreview();
+          renderBatchGrid();
+        };
+
+        if (immediate) {
+          run();
+        } else {
+          // Live update detected region box immediately while dragging, then run worker on settle
+          const active = getActiveItem();
+          if (active) {
+            active.region = computeRegion(active.width, active.height, WM);
+            renderPreview();
+          }
+          state.debounceTimer = setTimeout(run, 140);
+        }
+      }
+
+      function handleWmInput() {
+        WM.cx = parseFloat(dom.sliderX.value);
+        WM.cy = parseFloat(dom.sliderY.value);
+        WM.size = parseFloat(dom.sliderSize.value);
+        state.maskGrow = parseInt(dom.sliderGrow.value, 10);
+        syncWmControls();
+        scheduleReprocessActive(false);
+      }
+
+      function handleQualityChange() {
+        state.quality = dom.qualitySelect.value === 'fast' ? 'fast' : 'patch';
+        syncWmControls();
+        scheduleReprocessActive(true);
+      }
+
+      function resetWmDefaults() {
+        WM.cx = DEFAULT_WM.cx;
+        WM.cy = DEFAULT_WM.cy;
+        WM.size = DEFAULT_WM.size;
+        state.maskGrow = DEFAULT_MASK_GROW;
+        state.quality = DEFAULT_QUALITY;
+        syncWmControls();
+        scheduleReprocessActive(true);
+      }
+
+      // ============================================================
+      // Comparison Slider Interaction (Mouse, Touch & Keyboard)
+      // ============================================================
+
+      function setSplitFromClientX(clientX) {
+        const rect = dom.compareStage.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = (clientX - rect.left) / rect.width;
+        state.splitRatio = Math.max(0.02, Math.min(0.98, ratio));
+        renderPreview();
+      }
+
+      let draggingSlider = false;
+
+      dom.compareStage.addEventListener('pointerdown', (e) => {
+        draggingSlider = true;
+        dom.compareStage.setPointerCapture(e.pointerId);
+        setSplitFromClientX(e.clientX);
+      });
+
+      dom.compareStage.addEventListener('pointermove', (e) => {
+        if (!draggingSlider) return;
+        setSplitFromClientX(e.clientX);
+      });
+
+      dom.compareStage.addEventListener('pointerup', (e) => {
+        if (!draggingSlider) return;
+        draggingSlider = false;
+        if (dom.compareStage.hasPointerCapture(e.pointerId)) {
+          dom.compareStage.releasePointerCapture(e.pointerId);
+        }
+      });
+
+      dom.compareHandle.addEventListener('keydown', (e) => {
+        const step = e.shiftKey ? 0.1 : 0.02;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          state.splitRatio = Math.max(0.02, state.splitRatio - step);
+          renderPreview();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          state.splitRatio = Math.min(0.98, state.splitRatio + step);
+          renderPreview();
+        }
+      });
+
+      // ============================================================
+      // Local Synthetic 1:1 Sample Generator (textured surface + sparkle)
+      // ============================================================
+
+      function createSampleImageFile() {
+        return new Promise((resolve) => {
+          const size = 1024;
+          const c = document.createElement('canvas');
+          c.width = size;
+          c.height = size;
+          const ctx = c.getContext('2d');
+
+          // Warm architectural sunset sky + textured hills backdrop
+          const sky = ctx.createLinearGradient(0, 0, size * 0.85, size);
+          sky.addColorStop(0, '#1e3a5f');
+          sky.addColorStop(0.45, '#4b6b8a');
+          sky.addColorStop(0.76, '#c68b59');
+          sky.addColorStop(1, '#3b2f2f');
+          ctx.fillStyle = sky;
+          ctx.fillRect(0, 0, size, size);
+
+          const glow = ctx.createRadialGradient(size * 0.32, size * 0.34, 10, size * 0.32, size * 0.34, size * 0.48);
+          glow.addColorStop(0, 'rgba(255, 241, 214, 0.78)');
+          glow.addColorStop(0.45, 'rgba(244, 185, 122, 0.28)');
+          glow.addColorStop(1, 'rgba(244, 185, 122, 0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, size, size);
+
+          ctx.fillStyle = '#2d4059';
+          ctx.beginPath();
+          ctx.moveTo(0, size * 0.68);
+          ctx.quadraticCurveTo(size * 0.25, size * 0.52, size * 0.52, size * 0.64);
+          ctx.quadraticCurveTo(size * 0.78, size * 0.75, size, size * 0.58);
+          ctx.lineTo(size, size);
+          ctx.lineTo(0, size);
+          ctx.closePath();
+          ctx.fill();
+
+          const fg = ctx.createLinearGradient(0, size * 0.66, size, size);
+          fg.addColorStop(0, '#3a4f63');
+          fg.addColorStop(0.55, '#465468');
+          fg.addColorStop(1, '#26303d');
+          ctx.fillStyle = fg;
+          ctx.beginPath();
+          ctx.moveTo(0, size * 0.76);
+          ctx.quadraticCurveTo(size * 0.42, size * 0.68, size, size * 0.74);
+          ctx.lineTo(size, size);
+          ctx.lineTo(0, size);
+          ctx.closePath();
+          ctx.fill();
+
+          // Add fine photographic grain + subtle woven sandstone texture on the foreground slope
+          const imgData = ctx.getImageData(0, 0, size, size);
+          const d = imgData.data;
+          const rng = createSeededRng(2026);
+          for (let y = 0; y < size; y++) {
+            for (let x = 0; x < size; x++) {
+              const p4 = (y * size + x) * 4;
+              const grain = (rng() * 2 - 1) * 5.5;
+              const weave = y > size * 0.72
+                ? Math.sin(x * 0.42 + y * 0.12) * 4.5 + Math.cos(y * 0.55) * 3.5
+                : 0;
+              const delta = grain + weave;
+              d[p4] = clampByte(d[p4] + delta);
+              d[p4 + 1] = clampByte(d[p4 + 1] + delta);
+              d[p4 + 2] = clampByte(d[p4 + 2] + delta);
+            }
+          }
+          ctx.putImageData(imgData, 0, 0);
+
+          // Draw a realistic semi-transparent 4-point Gemini sparkle watermark at DEFAULT_WM
+          const cx = DEFAULT_WM.cx * size;
+          const cy = DEFAULT_WM.cy * size;
+          const r = (DEFAULT_WM.size * size) / 2;
+
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.76)';
+          ctx.shadowColor = 'rgba(255, 255, 255, 0.35)';
+          ctx.shadowBlur = 5;
+          ctx.beginPath();
+          ctx.moveTo(0, -r);
+          ctx.quadraticCurveTo(r * 0.15, -r * 0.15, r, 0);
+          ctx.quadraticCurveTo(r * 0.15, r * 0.15, 0, r);
+          ctx.quadraticCurveTo(-r * 0.15, r * 0.15, -r, 0);
+          ctx.quadraticCurveTo(-r * 0.15, -r * 0.15, 0, -r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          c.toBlob((blob) => {
+            resolve(new File([blob], 'sample_textured_1024.png', { type: 'image/png' }));
+          }, 'image/png');
+        });
+      }
+
+      // ============================================================
+      // Event Wiring
+      // ============================================================
+
+      dom.chooseBtn.addEventListener('click', () => dom.fileInput.click());
+
+      dom.fileInput.addEventListener('change', (e) => {
+        if (e.target.files && e.target.files.length > 0) {
+          handleFiles(e.target.files);
+          e.target.value = '';
+        }
+      });
+
+      dom.sampleBtn.addEventListener('click', async () => {
+        const sampleFile = await createSampleImageFile();
+        handleFiles([sampleFile]);
+      });
+
+      ['dragenter', 'dragover'].forEach((evt) => {
+        dom.dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dom.dropZone.classList.add('dragover');
+        });
+      });
+
+      ['dragleave', 'drop'].forEach((evt) => {
+        dom.dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dom.dropZone.classList.remove('dragover');
+        });
+      });
+
+      dom.dropZone.addEventListener('drop', (e) => {
+        if (e.dataTransfer?.files?.length) {
+          handleFiles(e.dataTransfer.files);
+        }
+      });
+
+      window.addEventListener('dragover', (e) => e.preventDefault());
+      window.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (e.target !== dom.dropZone && !dom.dropZone.contains(e.target) && e.dataTransfer?.files?.length) {
+          handleFiles(e.dataTransfer.files);
+        }
+      });
+
+      dom.modeSliderBtn.addEventListener('click', () => {
+        state.viewMode = 'slider';
+        renderPreview();
+      });
+
+      dom.modeSideBtn.addEventListener('click', () => {
+        state.viewMode = 'side';
+        renderPreview();
+      });
+
+      dom.zoom4xBtn.addEventListener('click', () => {
+        state.zoom4x = !state.zoom4x;
+        renderPreview();
+      });
+
+      dom.showBoxToggle.addEventListener('change', (e) => {
+        state.showDetectedArea = e.target.checked;
+        renderPreview();
+      });
+
+      dom.showMaskToggle.addEventListener('change', (e) => {
+        state.showMask = e.target.checked;
+        renderPreview();
+      });
+
+      dom.fineTuneToggle.addEventListener('click', () => {
+        const isOpen = dom.fineTuneBody.classList.toggle('open');
+        dom.fineTuneToggle.setAttribute('aria-expanded', String(isOpen));
+      });
+
+      [dom.sliderX, dom.sliderY, dom.sliderSize, dom.sliderGrow].forEach((input) => {
+        input.addEventListener('input', handleWmInput);
+      });
+
+      dom.qualitySelect.addEventListener('change', handleQualityChange);
+      dom.resetWmBtn.addEventListener('click', resetWmDefaults);
+      dom.reprocessAllBtn.addEventListener('click', reprocessAll);
+
+      dom.downloadActiveBtn.addEventListener('click', () => downloadImage(getActiveItem()));
+      dom.downloadAllBtn.addEventListener('click', downloadAllPngs);
+      dom.downloadZipBtn.addEventListener('click', downloadAllZip);
+      dom.topDownloadZipBtn.addEventListener('click', downloadAllZip);
+      dom.clearAllBtn.addEventListener('click', clearAll);
+
+      window.addEventListener('beforeunload', resetWorker);
+
+      syncWmControls();
+    })();
+  </script>
+</body>
+</html>
