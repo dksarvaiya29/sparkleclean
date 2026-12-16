@@ -320,6 +320,50 @@ export function getCleanVideoFilename(name: string): string {
 }
 
 /**
+ * Pure monotonic microsecond timestamp normalizer for MP4 muxing.
+ * Handles negative AAC priming / edit-list pre-roll timestamps (e.g. -0.021333s),
+ * non-finite values, zero/negative durations, and small non-monotonic container jitter
+ * so `mp4-muxer`'s strict `timestamp >= 0` & monotonic invariants never fail.
+ */
+export function createTimestampNormalizerUs(options: {
+  fallbackDurationUs?: number;
+  strictlyIncreasing?: boolean;
+} = {}): (timestampSec: number, durationSec: number) => { timestampUs: number; durationUs: number } {
+  const fallbackDur = Math.max(1, Math.round(options.fallbackDurationUs ?? 21333));
+  const strictlyIncreasing = Boolean(options.strictlyIncreasing);
+  let shiftUs: number | null = null;
+  let lastUs = -1;
+
+  return (timestampSec: number, durationSec: number) => {
+    const rawUs = Number.isFinite(timestampSec)
+      ? Math.round(timestampSec * 1_000_000)
+      : lastUs >= 0
+        ? lastUs + fallbackDur
+        : 0;
+
+    if (shiftUs === null) {
+      shiftUs = rawUs < 0 ? -rawUs : 0;
+    }
+
+    let timestampUs = Math.max(0, rawUs + shiftUs);
+    if (lastUs >= 0) {
+      const minNext = strictlyIncreasing ? lastUs + 1 : lastUs;
+      if (timestampUs < minNext) {
+        timestampUs = minNext;
+      }
+    }
+    lastUs = timestampUs;
+
+    const durationUs =
+      Number.isFinite(durationSec) && durationSec > 0
+        ? Math.max(1, Math.round(durationSec * 1_000_000))
+        : fallbackDur;
+
+    return { timestampUs, durationUs };
+  };
+}
+
+/**
  * Inspects a local video file (.mp4, .mov, .webm) via mediabunny + WebCodecs,
  * samples 12-16 evenly spaced keyframes cleanly, and calibrates the corner sparkle watermark.
  */
@@ -694,6 +738,10 @@ export async function processAndExportVideo(
   let prevRestoredPatch: Uint8ClampedArray | null = null;
   let currFrame: BufferedFrame | null = null;
   let frameIndex = 0;
+  const normalizeVideoTs = createTimestampNormalizerUs({
+    fallbackDurationUs: Math.max(1, Math.round((1 / Math.max(1, fps)) * 1_000_000)),
+    strictlyIncreasing: true
+  });
 
   const extractAndRestorePatch = (s: VideoSample): Uint8ClampedArray | null => {
     if (!shouldClean || safeWinW <= 0 || safeWinH <= 0) return null;
@@ -783,8 +831,7 @@ export async function processAndExportVideo(
         throw encoderError;
       }
 
-      const timestampUs = Math.max(0, Math.round(sample.timestamp * 1_000_000));
-      const durationUs = Math.max(1, Math.round((sample.duration || 1 / fps) * 1_000_000));
+      const { timestampUs, durationUs } = normalizeVideoTs(sample.timestamp, sample.duration);
       const restoredPatch = extractAndRestorePatch(sample);
       const incoming: BufferedFrame = {
         sample,
@@ -815,19 +862,34 @@ export async function processAndExportVideo(
     await encoder.flush();
     if (encoderError) throw encoderError;
 
-    // Copy original audio track verbatim without re-encoding
+    // Copy original audio track verbatim without re-encoding, shifting negative priming timestamps cleanly >= 0
     if (audioTrack && audioConfigForMuxer) {
       const audioSink = new EncodedPacketSink(audioTrack);
+      const fallbackAudioDurUs = Math.max(
+        1,
+        Math.round((1024 / Math.max(8000, audioConfigForMuxer.sampleRate)) * 1_000_000)
+      );
+      const normalizeAudioTs = createTimestampNormalizerUs({
+        fallbackDurationUs: fallbackAudioDurUs,
+        strictlyIncreasing: false
+      });
       let firstAudio = true;
       for await (const pkt of audioSink.packets()) {
         if (options.abortSignal?.aborted) {
           throw new DOMException('Video export cancelled', 'AbortError');
         }
-        const chunk = pkt.toEncodedAudioChunk();
+        if (!pkt.data || pkt.data.byteLength === 0) continue;
+        const { timestampUs, durationUs } = normalizeAudioTs(pkt.timestamp, pkt.duration);
         const meta: EncodedAudioChunkMetadata | undefined =
           firstAudio && audioDecoderConfig ? { decoderConfig: audioDecoderConfig } : undefined;
         firstAudio = false;
-        muxer.addAudioChunk(chunk, meta);
+        muxer.addAudioChunkRaw(
+          pkt.data,
+          pkt.type === 'delta' ? 'delta' : 'key',
+          timestampUs,
+          durationUs,
+          meta
+        );
       }
     }
 

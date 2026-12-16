@@ -13,9 +13,11 @@ import {
 import {
   applyFrameReverseAlpha,
   calibrateSparkleFromKeyframes,
+  createTimestampNormalizerUs,
   getCleanVideoFilename,
   temporalStabilizeMaskPatch
 } from './engine/videoProcessor.ts';
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { buildZipBytes } from './engine/zip.ts';
 
 function createSyntheticImageWithSparkle(
@@ -295,4 +297,54 @@ test('buildZipBytes generates valid ZIP archive headers', () => {
   assert.equal(bytes[eocdOff + 1], 0x4b);
   assert.equal(bytes[eocdOff + 2], 0x05);
   assert.equal(bytes[eocdOff + 3], 0x06);
+});
+
+test('createTimestampNormalizerUs shifts negative AAC priming timestamps and clamps non-monotonic/invalid values', () => {
+  const normAudio = createTimestampNormalizerUs({ fallbackDurationUs: 21333, strictlyIncreasing: false });
+  // Simulate AAC priming pre-roll packet at -0.021333s followed by 0s, 0.021333s, jittered 0.02s, and NaN duration
+  const p0 = normAudio(-0.021333, 0.021333);
+  const p1 = normAudio(0, 0.021333);
+  const p2 = normAudio(0.021333, 0);
+  const p3 = normAudio(0.015, -0.01);
+
+  assert.equal(p0.timestampUs, 0);
+  assert.equal(p0.durationUs, 21333);
+  assert.equal(p1.timestampUs, 21333);
+  assert.equal(p2.timestampUs, 42666);
+  assert.equal(p2.durationUs, 21333);
+  assert.ok(p3.timestampUs >= p2.timestampUs, 'Must remain monotonically non-decreasing');
+  assert.ok(p3.durationUs >= 1, 'Duration must stay positive');
+
+  const normVideo = createTimestampNormalizerUs({ fallbackDurationUs: 41667, strictlyIncreasing: true });
+  const v0 = normVideo(-0.041667, 0.041667);
+  const v1 = normVideo(-0.041667, 0.041667);
+  assert.equal(v0.timestampUs, 0);
+  assert.ok(v1.timestampUs > v0.timestampUs, 'Video timestamps must strictly increase');
+
+  // Verify actual mp4-muxer accepts normalized negative-priming AAC packets without throwing
+  const target = new ArrayBufferTarget();
+  const muxer = new Muxer({
+    target,
+    video: { codec: 'avc', width: 64, height: 64, frameRate: 24 },
+    audio: { codec: 'aac', numberOfChannels: 2, sampleRate: 48000 },
+    fastStart: 'in-memory',
+    firstTimestampBehavior: 'offset'
+  });
+  const normA = createTimestampNormalizerUs({ fallbackDurationUs: 21333, strictlyIncreasing: false });
+  const a0 = normA(-0.021333, 0.021333);
+  const a1 = normA(0, 0.021333);
+  muxer.addAudioChunkRaw(new Uint8Array([0x21, 0x10, 0x04]), 'key', a0.timestampUs, a0.durationUs, {
+    decoderConfig: { codec: 'mp4a.40.2', numberOfChannels: 2, sampleRate: 48000 }
+  });
+  muxer.addAudioChunkRaw(new Uint8Array([0x21, 0x10, 0x04]), 'key', a1.timestampUs, a1.durationUs);
+  muxer.addVideoChunkRaw(new Uint8Array([0, 0, 0, 2, 0x65, 0x88]), 'key', v0.timestampUs, v0.durationUs, {
+    decoderConfig: {
+      codec: 'avc1.640033',
+      codedWidth: 64,
+      codedHeight: 64,
+      colorSpace: { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false }
+    }
+  });
+  muxer.finalize();
+  assert.ok(target.buffer.byteLength > 0);
 });
