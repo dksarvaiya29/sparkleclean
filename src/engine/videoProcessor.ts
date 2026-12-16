@@ -128,8 +128,70 @@ export function buildCalibratedPatchFromMean(
 }
 
 /**
- * Pure multi-frame temporal calibration: averages 12-16 keyframes so moving background texture
- * attenuates while the static corner Gemini / OmniFlash sparkle reinforces cleanly.
+ * Pure per-pixel trimmed temporal mean across N RGBA frames (discards top/bottom 25% brightness
+ * outliers per pixel so moving objects like falling foreground items don't smear static sparkle calibration).
+ */
+export function computeTrimmedTemporalMean(framesRgba: Uint8ClampedArray[], totalBytes: number): Uint8ClampedArray {
+  const n = framesRgba.length;
+  const out = new Uint8ClampedArray(totalBytes);
+  if (n === 0) return out;
+  if (n === 1) {
+    out.set(framesRgba[0]);
+    return out;
+  }
+  if (n < 5) {
+    for (let i = 0; i < totalBytes; i++) {
+      let s = 0;
+      for (let f = 0; f < n; f++) s += framesRgba[f][i];
+      out[i] = Math.round(s / n);
+    }
+    return out;
+  }
+
+  const trim = Math.max(1, Math.floor(n * 0.25));
+  const keepCount = Math.max(1, n - 2 * trim);
+  const pxCount = totalBytes >> 2;
+  const lumas = new Float32Array(n);
+  const order = new Uint8Array(n);
+
+  for (let p = 0; p < pxCount; p++) {
+    const p4 = p * 4;
+    for (let f = 0; f < n; f++) {
+      const fr = framesRgba[f];
+      lumas[f] = 0.299 * fr[p4] + 0.587 * fr[p4 + 1] + 0.114 * fr[p4 + 2];
+      order[f] = f;
+    }
+    // Insertion sort tiny array (n <= 16)
+    for (let i = 1; i < n; i++) {
+      const keyIdx = order[i];
+      const keyLum = lumas[keyIdx];
+      let j = i - 1;
+      while (j >= 0 && lumas[order[j]] > keyLum) {
+        order[j + 1] = order[j];
+        j--;
+      }
+      order[j + 1] = keyIdx;
+    }
+
+    let sR = 0, sG = 0, sB = 0, sA = 0;
+    for (let k = trim; k < n - trim; k++) {
+      const fr = framesRgba[order[k]];
+      sR += fr[p4];
+      sG += fr[p4 + 1];
+      sB += fr[p4 + 2];
+      sA += fr[p4 + 3];
+    }
+    out[p4] = Math.round(sR / keepCount);
+    out[p4 + 1] = Math.round(sG / keepCount);
+    out[p4 + 2] = Math.round(sB / keepCount);
+    out[p4 + 3] = Math.round(sA / keepCount);
+  }
+  return out;
+}
+
+/**
+ * Pure multi-frame temporal calibration: uses trimmed temporal mean across 12-16 keyframes so moving
+ * background/foreground objects attenuate while the static corner sparkle reinforces cleanly.
  */
 export function calibrateSparkleFromKeyframes(
   framesRgba: Uint8ClampedArray[],
@@ -141,97 +203,25 @@ export function calibrateSparkleFromKeyframes(
     throw new Error('At least one keyframe is required for calibration');
   }
   const totalBytes = W * H * 4;
-  const meanData = new Uint8ClampedArray(totalBytes);
-
-  if (framesRgba.length === 1) {
-    meanData.set(framesRgba[0]);
-  } else {
-    const accum = new Uint32Array(totalBytes);
-    for (let f = 0; f < framesRgba.length; f++) {
-      const frame = framesRgba[f];
-      for (let i = 0; i < totalBytes; i++) {
-        accum[i] += frame[i];
-      }
-    }
-    const n = framesRgba.length;
-    for (let i = 0; i < totalBytes; i++) {
-      meanData[i] = Math.round(accum[i] / n);
-    }
-  }
+  const meanData = computeTrimmedTemporalMean(framesRgba, totalBytes);
 
   const calibration = buildCalibratedPatchFromMean(meanData, W, H, null, maskGrow);
   return { meanData, calibration };
 }
 
 /**
- * Pure per-frame restoration on a local patch window (winW x winH) using calibrated alphaMap,
- * followed by high-alpha YUV420 chroma & quantization-noise stabilization for compressed video frames.
+ * Pure per-frame restoration on a local patch window (winW x winH) using calibrated alphaMap & binaryMask
+ * with local harmonic chroma stabilization, compression-noise grain synthesis, and contour rim removal.
  */
 export function applyFrameReverseAlpha(
   patchData: Uint8ClampedArray,
   winW: number,
   winH: number,
   alphaMap: Float32Array,
-  logoColor: [number, number, number]
+  logoColor: [number, number, number],
+  binaryMask?: Uint8Array
 ): Uint8ClampedArray {
-  const out = reverseAlphaAndMicroInpaint(patchData, winW, winH, alphaMap, logoColor);
-  const total = winW * winH;
-
-  // Estimate clean outer-ring chroma offset from pixels immediately bordering the mark (alpha <= 0.02)
-  // so 4:2:0 subsampling chroma errors amplified by 1/(1-a) are suppressed cleanly.
-  let bgDr = 0, bgDg = 0, bgDb = 0, bgCnt = 0;
-  for (let i = 0; i < total; i++) {
-    if (alphaMap[i] <= 0.02) {
-      const p4 = i * 4;
-      const lum = 0.299 * out[p4] + 0.587 * out[p4 + 1] + 0.114 * out[p4 + 2];
-      bgDr += out[p4] - lum;
-      bgDg += out[p4 + 1] - lum;
-      bgDb += out[p4 + 2] - lum;
-      bgCnt++;
-    }
-  }
-  const avgDr = bgCnt > 0 ? bgDr / bgCnt : 0;
-  const avgDg = bgCnt > 0 ? bgDg / bgCnt : 0;
-  const avgDb = bgCnt > 0 ? bgDb / bgCnt : 0;
-
-  // Suppress amplified 7x quantization & chroma speckles strictly on high-alpha pixels (a > 0.45)
-  const snap = new Uint8ClampedArray(out);
-  for (let y = 1; y < winH - 1; y++) {
-    const row = y * winW;
-    for (let x = 1; x < winW - 1; x++) {
-      const idx = row + x;
-      const a = alphaMap[idx];
-      if (a <= 0.45) continue;
-
-      const p4 = idx * 4;
-      let sumL = 0, sumW = 0;
-      for (let oy = -1; oy <= 1; oy++) {
-        for (let ox = -1; ox <= 1; ox++) {
-          const n4 = (idx + oy * winW + ox) * 4;
-          const lum = 0.299 * snap[n4] + 0.587 * snap[n4 + 1] + 0.114 * snap[n4 + 2];
-          const w = (ox === 0 && oy === 0) ? 2 : (ox === 0 || oy === 0 ? 1.5 : 1);
-          sumL += lum * w;
-          sumW += w;
-        }
-      }
-
-      const curL = 0.299 * snap[p4] + 0.587 * snap[p4 + 1] + 0.114 * snap[p4 + 2];
-      const smoothL = sumW > 0 ? sumL / sumW : curL;
-      const lumaBlend = Math.min(0.62, (a - 0.45) * 1.45);
-      const targetL = curL * (1 - lumaBlend) + smoothL * lumaBlend;
-
-      const chromaBlend = Math.min(0.86, (a - 0.42) * 1.9);
-      const curDr = snap[p4] - curL;
-      const curDg = snap[p4 + 1] - curL;
-      const curDb = snap[p4 + 2] - curL;
-
-      out[p4] = clampByte(Math.round(targetL + curDr * (1 - chromaBlend) + avgDr * chromaBlend));
-      out[p4 + 1] = clampByte(Math.round(targetL + curDg * (1 - chromaBlend) + avgDg * chromaBlend));
-      out[p4 + 2] = clampByte(Math.round(targetL + curDb * (1 - chromaBlend) + avgDb * chromaBlend));
-    }
-  }
-
-  return out;
+  return reverseAlphaAndMicroInpaint(patchData, winW, winH, alphaMap, logoColor, binaryMask);
 }
 
 /**
@@ -440,6 +430,11 @@ export async function inspectVideoFile(file: File): Promise<VideoSession> {
 
     const totalBytes = width * height * 4;
     const accum = new Uint32Array(totalBytes);
+    const qx0 = Math.floor(width * 0.52);
+    const qy0 = Math.floor(height * 0.52);
+    const qw = width - qx0;
+    const qh = height - qy0;
+    const quadFrames: Uint8ClampedArray[] = [];
     let captured = 0;
 
     for (let i = 0; i < sampleCount; i++) {
@@ -454,6 +449,9 @@ export async function inspectVideoFile(file: File): Promise<VideoSession> {
         for (let b = 0; b < totalBytes; b++) {
           accum[b] += img[b];
         }
+        if (qw > 0 && qh > 0) {
+          quadFrames.push(ctx.getImageData(qx0, qy0, qw, qh).data);
+        }
         captured++;
       } finally {
         if (sample) sample.close();
@@ -467,6 +465,15 @@ export async function inspectVideoFile(file: File): Promise<VideoSession> {
     const meanData = new Uint8ClampedArray(totalBytes);
     for (let b = 0; b < totalBytes; b++) {
       meanData[b] = Math.round(accum[b] / captured);
+    }
+
+    if (quadFrames.length >= 5 && qw > 0 && qh > 0) {
+      const trimmedQuad = computeTrimmedTemporalMean(quadFrames, qw * qh * 4);
+      for (let py = 0; py < qh; py++) {
+        const dstByte = ((qy0 + py) * width + qx0) * 4;
+        const srcByte = py * qw * 4;
+        meanData.set(trimmedQuad.subarray(srcByte, srcByte + qw * 4), dstByte);
+      }
     }
 
     const calibration = buildCalibratedPatchFromMean(meanData, width, height);
@@ -531,7 +538,8 @@ export async function renderVideoPreviewAtTime(
         winW,
         winH,
         calibration.alphaMap,
-        calibration.logoColor
+        calibration.logoColor,
+        calibration.binaryMask
       );
 
       for (let py = 0; py < winH; py++) {
@@ -753,7 +761,8 @@ export async function processAndExportVideo(
       winW,
       winH,
       calibration.alphaMap,
-      calibration.logoColor
+      calibration.logoColor,
+      calibration.binaryMask
     );
   };
 

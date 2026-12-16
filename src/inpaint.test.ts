@@ -348,3 +348,290 @@ test('createTimestampNormalizerUs shifts negative AAC priming timestamps and cla
   muxer.finalize();
   assert.ok(target.buffer.byteLength > 0);
 });
+
+test('100% root removal eliminates faint ghost and rim halo on dark slate next to bright foreground objects', () => {
+  const W = 540, H = 960;
+  const boxSize = 80;
+  const margin = 48;
+  const cx = W - margin - boxSize * 0.5;
+  const cy = H - margin - boxSize * 0.5;
+  const tpl = generateSparkleTemplate(boxSize, 0.44);
+  const x0 = Math.round(cx - boxSize * 0.5);
+  const y0 = Math.round(cy - boxSize * 0.5);
+
+  const renderFrame = (almondOffsetX: number): Uint8ClampedArray => {
+    const buf = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p4 = (y * W + x) * 4;
+        const grain = ((x * 37 + y * 91) % 5) - 2;
+        let bgR = 18 + grain;
+        let bgG = 20 + grain;
+        let bgB = 19 + grain;
+
+        // Adjacent bright brown/orange almond touching top-left corner of the sparkle box
+        const adx = (x - (cx - boxSize * 0.58 + almondOffsetX)) / 36;
+        const ady = (y - (cy - boxSize * 0.52)) / 24;
+        if (adx * adx + ady * ady <= 1.0) {
+          bgR = 142;
+          bgG = 78;
+          bgB = 38;
+        }
+
+        let a = 0;
+        const tx = x - x0;
+        const ty = y - y0;
+        if (tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize) {
+          a = tpl[ty * boxSize + tx] * 0.72;
+        }
+
+        // Limited-range off-white video sparkle (232, 234, 238) rather than pure 255
+        buf[p4] = Math.round(bgR * (1 - a) + 232 * a);
+        buf[p4 + 1] = Math.round(bgG * (1 - a) + 234 * a);
+        buf[p4 + 2] = Math.round(bgB * (1 - a) + 238 * a);
+        buf[p4 + 3] = 255;
+      }
+    }
+    return buf;
+  };
+
+  // Image case: static bright almond right next to sparkle corner
+  const imgData = renderFrame(0);
+  const imgRes = removeImageWatermark(imgData, W, H, { quality: 'reverse-alpha', maskGrow: 3 });
+  assert.equal(imgRes.region.detected, true);
+
+  // Measure interior sparkle slate pixels (away from almond) — must NOT leave a grey ghost star!
+  let coreLumSum = 0, coreCnt = 0;
+  for (let y = Math.round(cy - 10); y <= Math.round(cy + 10); y++) {
+    for (let x = Math.round(cx - 4); x <= Math.round(cx + 12); x++) {
+      const p4 = (y * W + x) * 4;
+      coreLumSum += 0.299 * imgRes.outputData[p4] + 0.587 * imgRes.outputData[p4 + 1] + 0.114 * imgRes.outputData[p4 + 2];
+      coreCnt++;
+    }
+  }
+  const coreLum = coreLumSum / coreCnt;
+  assert.ok(
+    Math.abs(coreLum - 19) <= 3.5,
+    `Image dark slate core should have zero faint star ghost (~19), got ${coreLum.toFixed(2)}`
+  );
+
+  // Video case: 12 frames where almond slides partway into corner in 4 frames
+  const frames: Uint8ClampedArray[] = [];
+  for (let f = 0; f < 12; f++) {
+    frames.push(renderFrame(f >= 8 ? 22 : 0));
+  }
+  const { calibration } = calibrateSparkleFromKeyframes(frames, W, H);
+  assert.equal(calibration.region.detected, true);
+
+  const { winX, winY, winW, winH } = calibration.region;
+  const f0Patch = new Uint8ClampedArray(winW * winH * 4);
+  for (let py = 0; py < winH; py++) {
+    const s = ((winY + py) * W + winX) * 4;
+    f0Patch.set(frames[0].subarray(s, s + winW * 4), py * winW * 4);
+  }
+  const restored = applyFrameReverseAlpha(
+    f0Patch,
+    winW,
+    winH,
+    calibration.alphaMap,
+    calibration.logoColor,
+    calibration.binaryMask
+  );
+
+  const lcx = Math.round(calibration.region.centerX - winX);
+  const lcy = Math.round(calibration.region.centerY - winY);
+  let vCoreSum = 0, vCoreCnt = 0;
+  let vArmSum = 0, vArmCnt = 0;
+  for (let py = lcy - 8; py <= lcy + 8; py++) {
+    for (let px = lcx - 4; px <= lcx + 10; px++) {
+      const p4 = (py * winW + px) * 4;
+      vCoreSum += 0.299 * restored[p4] + 0.587 * restored[p4 + 1] + 0.114 * restored[p4 + 2];
+      vCoreCnt++;
+    }
+  }
+  // Check bottom & right star contour arm region (where rim halo typically appears)
+  for (let py = lcy + 14; py <= lcy + 28; py++) {
+    for (let px = lcx - 4; px <= lcx + 4; px++) {
+      const p4 = (py * winW + px) * 4;
+      vArmSum += 0.299 * restored[p4] + 0.587 * restored[p4 + 1] + 0.114 * restored[p4 + 2];
+      vArmCnt++;
+    }
+  }
+  const vCoreLum = vCoreSum / vCoreCnt;
+  const vArmLum = vArmSum / vArmCnt;
+  assert.ok(
+    Math.abs(vCoreLum - 19) <= 3.5,
+    `Video core should have zero faint star ghost (~19), got ${vCoreLum.toFixed(2)}`
+  );
+  assert.ok(
+    Math.abs(vArmLum - 19) <= 4.0,
+    `Video arm contour should have zero rim halo (~19), got ${vArmLum.toFixed(2)}`
+  );
+});
+
+test('Wide/beveled sparkle over blurry bokeh objects + H.264 dark ringing leaves zero white border or black tips', () => {
+  const W = 540, H = 960;
+  const boxSize = 58, margin = 44;
+  const cx = W - margin - boxSize * 0.5;
+  const cy = H - margin - boxSize * 0.5;
+
+  const fullStarAlpha = (dx: number, dy: number) => {
+    const starR = boxSize * 0.48;
+    const u = Math.abs(dx) / starR, v = Math.abs(dy) / starR;
+    if (u > 1.2 || v > 1.2) return 0;
+    const dStar = Math.pow(u, 0.66) + Math.pow(v, 0.66);
+    const edgeDist = (dStar - 1.0) * (starR * 0.45);
+    const aa = 1.8;
+    let base = 0;
+    if (edgeDist <= -aa) base = 1;
+    else if (edgeDist < aa) {
+      const t = (aa - edgeDist) / (2 * aa);
+      base = t * t * (3 - 2 * t);
+    }
+    const rimFactor = dStar >= 0.65 && dStar <= 1.02 ? 0.82 : 0.52;
+    return base * rimFactor;
+  };
+
+  const renderBokehFrame = (shiftX: number) => {
+    const buf = new Uint8ClampedArray(W * H * 4);
+    const truth = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p4 = (y * W + x) * 4;
+        // Blurry tan chickpea bokeh sitting above the olive table corner
+        const b1 = Math.exp(-(((x - (cx - 18 + shiftX)) ** 2) / 380 + ((y - (cy - 28)) ** 2) / 260));
+        const b2 = Math.exp(-(((x - (cx + 26 + shiftX)) ** 2) / 420 + ((y - (cy - 20)) ** 2) / 260));
+        const blob = Math.min(1, b1 * 0.85 + b2 * 0.8);
+        const grain = ((x * 29 + y * 53) % 5) - 2;
+        const bgR = Math.round(92 + blob * 102 + grain);
+        const bgG = Math.round(96 + blob * 86 + grain);
+        const bgB = Math.round(72 + blob * 50 + grain);
+        truth[p4] = bgR;
+        truth[p4 + 1] = bgG;
+        truth[p4 + 2] = bgB;
+        truth[p4 + 3] = 255;
+
+        const a = fullStarAlpha(x - cx, y - cy);
+        // Simulate H.264 sharpening dark undershoot (-12) right outside bright contour
+        const edgeRing = a === 0 && fullStarAlpha((x - cx) * 0.91, (y - cy) * 0.91) > 0.05 ? -12 : 0;
+        buf[p4] = Math.max(0, Math.min(255, Math.round(bgR * (1 - a) + 255 * a + edgeRing)));
+        buf[p4 + 1] = Math.max(0, Math.min(255, Math.round(bgG * (1 - a) + 255 * a + edgeRing)));
+        buf[p4 + 2] = Math.max(0, Math.min(255, Math.round(bgB * (1 - a) + 255 * a + edgeRing)));
+        buf[p4 + 3] = 255;
+      }
+    }
+    return { buf, truth };
+  };
+
+  // Image mode check
+  const { buf, truth } = renderBokehFrame(0);
+  const imgRes = removeImageWatermark(buf, W, H, { quality: 'reverse-alpha', maskGrow: 3 });
+  assert.equal(imgRes.region.detected, true);
+
+  let maxPosErr = 0;
+  let minNegErr = 0;
+  let sqErr = 0;
+  let pxCnt = 0;
+  for (let y = Math.round(cy - 34); y <= Math.round(cy + 34); y++) {
+    for (let x = Math.round(cx - 34); x <= Math.round(cx + 34); x++) {
+      const p4 = (y * W + x) * 4;
+      const lOut = 0.299 * imgRes.outputData[p4] + 0.587 * imgRes.outputData[p4 + 1] + 0.114 * imgRes.outputData[p4 + 2];
+      const lTru = 0.299 * truth[p4] + 0.587 * truth[p4 + 1] + 0.114 * truth[p4 + 2];
+      const d = lOut - lTru;
+      if (d > maxPosErr) maxPosErr = d;
+      if (d < minNegErr) minNegErr = d;
+      sqErr += d * d;
+      pxCnt++;
+    }
+  }
+  const rmse = Math.sqrt(sqErr / pxCnt);
+  assert.ok(maxPosErr < 26, `Expected no unremoved white star border (<26), got +${maxPosErr.toFixed(1)}`);
+  assert.ok(minNegErr > -18, `Expected zero pitch-black ringing tips (>-18), got ${minNegErr.toFixed(1)}`);
+  assert.ok(rmse < 7.5, `Expected clean restoration RMSE < 7.5, got ${rmse.toFixed(2)}`);
+
+  // Verify the beveled bright rim matches the inner core seamlessly (zero glowing white outline!)
+  const lumAt = (x: number, y: number) => {
+    const p4 = (Math.round(y) * W + Math.round(x)) * 4;
+    return 0.299 * imgRes.outputData[p4] + 0.587 * imgRes.outputData[p4 + 1] + 0.114 * imgRes.outputData[p4 + 2];
+  };
+  const innerLum = lumAt(cx, cy);
+  const rimDiffBottom = Math.abs(lumAt(cx, cy + 12) - lumAt(cx, cy + 20));
+  const rimDiffRight = Math.abs(lumAt(cx + 10, cy + 2) - lumAt(cx + 18, cy + 2));
+  assert.ok(rimDiffBottom < 12, `Bottom rim must match interior cleanly (<12), got ${rimDiffBottom.toFixed(1)} (core=${innerLum.toFixed(1)})`);
+  assert.ok(rimDiffRight < 12, `Right rim must match interior cleanly (<12), got ${rimDiffRight.toFixed(1)}`);
+
+  // Strict accuracy check on uniform grainy olive table (without overlapping top blob biasing ground truth)
+  const flatBuf = new Uint8ClampedArray(W * H * 4);
+  const flatTruth = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p4 = (y * W + x) * 4;
+      const grain = ((x * 29 + y * 53) % 5) - 2;
+      const bgR = 92 + grain, bgG = 96 + grain, bgB = 72 + grain;
+      flatTruth[p4] = bgR; flatTruth[p4 + 1] = bgG; flatTruth[p4 + 2] = bgB; flatTruth[p4 + 3] = 255;
+      const a = fullStarAlpha(x - cx, y - cy);
+      const edgeRing = a === 0 && fullStarAlpha((x - cx) * 0.91, (y - cy) * 0.91) > 0.05 ? -12 : 0;
+      flatBuf[p4] = Math.max(0, Math.min(255, Math.round(bgR * (1 - a) + 255 * a + edgeRing)));
+      flatBuf[p4 + 1] = Math.max(0, Math.min(255, Math.round(bgG * (1 - a) + 255 * a + edgeRing)));
+      flatBuf[p4 + 2] = Math.max(0, Math.min(255, Math.round(bgB * (1 - a) + 255 * a + edgeRing)));
+      flatBuf[p4 + 3] = 255;
+    }
+  }
+  const flatRes = removeImageWatermark(flatBuf, W, H, { quality: 'reverse-alpha', maskGrow: 3 });
+  let fMax = 0, fMin = 0, fSq = 0, fCnt = 0;
+  for (let y = Math.round(cy - 34); y <= Math.round(cy + 34); y++) {
+    for (let x = Math.round(cx - 34); x <= Math.round(cx + 34); x++) {
+      const p4 = (y * W + x) * 4;
+      const d =
+        (0.299 * flatRes.outputData[p4] + 0.587 * flatRes.outputData[p4 + 1] + 0.114 * flatRes.outputData[p4 + 2]) -
+        (0.299 * flatTruth[p4] + 0.587 * flatTruth[p4 + 1] + 0.114 * flatTruth[p4 + 2]);
+      if (d > fMax) fMax = d;
+      if (d < fMin) fMin = d;
+      fSq += d * d;
+      fCnt++;
+    }
+  }
+  assert.ok(fMax < 12, `Olive table wide/beveled rim maxPosErr must be <12, got +${fMax.toFixed(1)}`);
+  assert.ok(fMin > -12, `Olive table H.264 ringing minNegErr must be >-12, got ${fMin.toFixed(1)}`);
+  assert.ok(Math.sqrt(fSq / fCnt) < 3.5, `Olive table RMSE must be <3.5, got ${Math.sqrt(fSq / fCnt).toFixed(2)}`);
+
+  // Video mode calibration + per-frame restoration check
+  const frames: Uint8ClampedArray[] = [];
+  for (let f = 0; f < 10; f++) {
+    frames.push(renderBokehFrame((f - 5) * 4).buf);
+  }
+  const { calibration } = calibrateSparkleFromKeyframes(frames, W, H);
+  assert.equal(calibration.region.detected, true);
+  const { winX, winY, winW, winH } = calibration.region;
+  const f5Patch = new Uint8ClampedArray(winW * winH * 4);
+  for (let py = 0; py < winH; py++) {
+    const s = ((winY + py) * W + winX) * 4;
+    f5Patch.set(frames[5].subarray(s, s + winW * 4), py * winW * 4);
+  }
+  const vidRestored = applyFrameReverseAlpha(
+    f5Patch,
+    winW,
+    winH,
+    calibration.alphaMap,
+    calibration.logoColor,
+    calibration.binaryMask
+  );
+
+  let vMaxPos = 0;
+  let vMinNeg = 0;
+  for (let y = Math.round(cy - 32); y <= Math.round(cy + 32); y++) {
+    for (let x = Math.round(cx - 32); x <= Math.round(cx + 32); x++) {
+      const p4 = ((y - winY) * winW + (x - winX)) * 4;
+      const t4 = (y * W + x) * 4;
+      const lOut = 0.299 * vidRestored[p4] + 0.587 * vidRestored[p4 + 1] + 0.114 * vidRestored[p4 + 2];
+      const lTru = 0.299 * truth[t4] + 0.587 * truth[t4 + 1] + 0.114 * truth[t4 + 2];
+      const d = lOut - lTru;
+      if (d > vMaxPos) vMaxPos = d;
+      if (d < vMinNeg) vMinNeg = d;
+    }
+  }
+  assert.ok(vMaxPos < 26, `Video frame expected zero white border (<26), got +${vMaxPos.toFixed(1)}`);
+  assert.ok(vMinNeg > -18, `Video frame expected zero black tips (>-18), got ${vMinNeg.toFixed(1)}`);
+});
+
+

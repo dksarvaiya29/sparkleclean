@@ -107,11 +107,11 @@ export function formatAspectRatio(width: number, height: number): string {
  * Generates an anti-aliased 4-point Gemini / Nano Banana / OmniFlash sparkle alpha template
  * (values in [0, 1]) inside a `boxSize x boxSize` square.
  */
-export function generateSparkleTemplate(boxSize: number, power = 0.56): Float32Array {
+export function generateSparkleTemplate(boxSize: number, power = 0.56, starRadiusRatio = 0.44): Float32Array {
   const s = Math.max(8, Math.round(boxSize));
   const tpl = new Float32Array(s * s);
   const half = s * 0.5;
-  const starR = Math.max(3, s * 0.44);
+  const starR = Math.max(3, s * starRadiusRatio);
   const aaWidth = Math.max(1.0, s * 0.032);
 
   for (let y = 0; y < s; y++) {
@@ -727,8 +727,115 @@ export function dilateMask(mask: Uint8Array, width: number, height: number, radi
 }
 
 /**
+ * Computes fast harmonic (Laplace) RGB + Luma inward interpolation inside `mask`
+ * over a local sub-rectangle `[bx0..bx0+bw, by0..by0+bh]`, fixing clean exterior (`mask === 0`) pixels.
+ */
+function computeHarmonicBackground(
+  data: Uint8ClampedArray,
+  winW: number,
+  winH: number,
+  mask: Uint8Array,
+  bx0: number,
+  by0: number,
+  bw: number,
+  bh: number,
+  iterations = 52
+): { r: Float32Array; g: Float32Array; b: Float32Array; l: Float32Array } {
+  const x0 = Math.max(0, bx0);
+  const y0 = Math.max(0, by0);
+  const x1 = Math.min(winW, bx0 + bw);
+  const y1 = Math.min(winH, by0 + bh);
+  const sw = Math.max(1, x1 - x0);
+  const sh = Math.max(1, y1 - y0);
+  const n = sw * sh;
+
+  const r = new Float32Array(n);
+  const g = new Float32Array(n);
+  const b = new Float32Array(n);
+  const l = new Float32Array(n);
+  const isMasked = new Uint8Array(n);
+
+  let ringR = 0, ringG = 0, ringB = 0, ringCnt = 0;
+  for (let py = 0; py < sh; py++) {
+    const gy = y0 + py;
+    const gRow = gy * winW;
+    const sRow = py * sw;
+    for (let px = 0; px < sw; px++) {
+      const gx = x0 + px;
+      const gi = gRow + gx;
+      const si = sRow + px;
+      const p4 = gi * 4;
+      if (mask[gi]) {
+        isMasked[si] = 1;
+      } else {
+        r[si] = data[p4];
+        g[si] = data[p4 + 1];
+        b[si] = data[p4 + 2];
+        l[si] = 0.299 * r[si] + 0.587 * g[si] + 0.114 * b[si];
+        // Border ring pixels right outside mask give best initial guess
+        const adj =
+          (gx > 0 && mask[gi - 1]) ||
+          (gx < winW - 1 && mask[gi + 1]) ||
+          (gy > 0 && mask[gi - winW]) ||
+          (gy < winH - 1 && mask[gi + winW]);
+        if (adj) {
+          ringR += r[si];
+          ringG += g[si];
+          ringB += b[si];
+          ringCnt++;
+        }
+      }
+    }
+  }
+
+  const initR = ringCnt > 0 ? ringR / ringCnt : 128;
+  const initG = ringCnt > 0 ? ringG / ringCnt : 128;
+  const initB = ringCnt > 0 ? ringB / ringCnt : 128;
+  const initL = 0.299 * initR + 0.587 * initG + 0.114 * initB;
+
+  const interiorIndices: number[] = [];
+  for (let py = 0; py < sh; py++) {
+    const sRow = py * sw;
+    for (let px = 0; px < sw; px++) {
+      const si = sRow + px;
+      if (isMasked[si]) {
+        r[si] = initR;
+        g[si] = initG;
+        b[si] = initB;
+        l[si] = initL;
+        if (px > 0 && px < sw - 1 && py > 0 && py < sh - 1) {
+          interiorIndices.push(si);
+        }
+      }
+    }
+  }
+
+  if (interiorIndices.length === 0) return { r, g, b, l };
+  const order = new Int32Array(interiorIndices);
+
+  for (let it = 0; it < iterations; it++) {
+    const w = it < iterations - 8 ? 1.72 : 1.0;
+    const wq = w * 0.25;
+    const omw = 1 - w;
+    for (let k = 0; k < order.length; k++) {
+      const i = order[k];
+      r[i] = r[i] * omw + (r[i - 1] + r[i + 1] + r[i - sw] + r[i + sw]) * wq;
+      g[i] = g[i] * omw + (g[i - 1] + g[i + 1] + g[i - sw] + g[i + sw]) * wq;
+      b[i] = b[i] * omw + (b[i - 1] + b[i + 1] + b[i - sw] + b[i + sw]) * wq;
+    }
+  }
+
+  for (let k = 0; k < order.length; k++) {
+    const i = order[k];
+    l[i] = 0.299 * r[i] + 0.587 * g[i] + 0.114 * b[i];
+  }
+
+  return { r, g, b, l };
+}
+
+/**
  * Builds both the continuous 4-point sparkle alpha map (for Reverse Alpha Blending)
- * and the binary dilated mask (for micro-inpainting and overlay preview).
+ * and the binary dilated mask (for micro-inpainting, harmonic residual neutralization, and preview).
  */
 export function buildSparkleAlphaAndMask(
   data: Uint8ClampedArray,
@@ -744,87 +851,208 @@ export function buildSparkleAlphaAndMask(
     luma[i] = Math.round(0.299 * data[p4] + 0.587 * data[p4 + 1] + 0.114 * data[p4 + 2]);
   }
 
-  const sx = region.x - region.winX;
-  const sy = region.y - region.winY;
-  const sw = region.w;
-  const sh = region.h;
+  const starR = Math.max(4, region.starRadius);
   const localCx = region.centerX - region.winX;
   const localCy = region.centerY - region.winY;
-  const starR = Math.max(4, region.starRadius);
+
+  // Ensure scan sub-box reaches at least 1.55 * starR from center so thin star tips are never clipped
+  const halfSpan = Math.max(Math.ceil(region.w * 0.5), Math.ceil(starR * 1.55));
+  const sx = Math.max(0, Math.floor(localCx - halfSpan));
+  const sy = Math.max(0, Math.floor(localCy - halfSpan));
+  const sx2 = Math.min(winW, Math.ceil(localCx + halfSpan));
+  const sy2 = Math.min(winH, Math.ceil(localCy + halfSpan));
+  const sw = Math.max(1, sx2 - sx);
+  const sh = Math.max(1, sy2 - sy);
 
   const medianRadius = Math.max(4, Math.min(7, Math.round(starR * 0.14)));
   const medianSub = computeLocalMedianLuma(luma, winW, sx, sy, sw, sh, medianRadius);
 
-  // Fit smooth 2D planar background B(dx, dy) = c0 + gx*dx + gy*dy strictly from clean outer ring (> 1.18 * starR)
-  // so neither star arms nor shadowBlur contaminate the background estimate.
-  let bgR = 0, bgG = 0, bgB = 0, bgCnt = 0;
-  let sumDiff = 0, sumDiffSq = 0, borderCount = 0;
-  let sXX = 0, sYY = 0, sXY = 0, sXL = 0, sYL = 0, sL = 0;
-  const innerCheckR = starR * 1.18;
+  // 1) Collect clean outer-annulus statistics across the 3x window (1.22*starR .. 1.85*starR)
+  //    using Median + MAD outlier rejection so an adjacent object (e.g. a bright nut or edge in one corner)
+  //    cannot inflate background luminance or crash texTrust.
+  const annInner = starR * 1.22;
+  const annOuter = starR * 1.88;
+  const annLumHist = new Int32Array(256);
+  let annCount = 0;
 
+  for (let gy = 0; gy < winH; gy++) {
+    const offY = gy + 0.5 - localCy;
+    if (Math.abs(offY) > annOuter) continue;
+    const row = gy * winW;
+    for (let gx = 0; gx < winW; gx++) {
+      const offX = gx + 0.5 - localCx;
+      const dist = Math.hypot(offX, offY);
+      if (dist > annInner && dist <= annOuter) {
+        annLumHist[luma[row + gx]]++;
+        annCount++;
+      }
+    }
+  }
+
+  let ringMedL = 128;
+  let ringMad = 6;
+  if (annCount > 8) {
+    let acc = 0;
+    const target = annCount >> 1;
+    for (let v = 0; v < 256; v++) {
+      acc += annLumHist[v];
+      if (acc > target) {
+        ringMedL = v;
+        break;
+      }
+    }
+    const devHist = new Int32Array(256);
+    for (let v = 0; v < 256; v++) {
+      if (annLumHist[v] > 0) {
+        devHist[Math.abs(v - ringMedL)] += annLumHist[v];
+      }
+    }
+    acc = 0;
+    for (let d = 0; d < 256; d++) {
+      acc += devHist[d];
+      if (acc > target) {
+        ringMad = d;
+        break;
+      }
+    }
+  }
+
+  // Compute inlier-only outer-ring background & noise statistics
+  const outlierGate = Math.max(18, ringMad * 3.2);
+  let inlierSum = 0, inlierCnt = 0;
+  let sXX = 0, sYY = 0, sXY = 0, sXL = 0, sYL = 0;
+  const inlierPts: Array<{ offX: number; offY: number; lum: number }> = [];
+
+  for (let gy = 0; gy < winH; gy += 2) {
+    const offY = gy + 0.5 - localCy;
+    if (Math.abs(offY) > annOuter) continue;
+    const row = gy * winW;
+    for (let gx = 0; gx < winW; gx += 2) {
+      const offX = gx + 0.5 - localCx;
+      const dist = Math.hypot(offX, offY);
+      if (dist > annInner && dist <= annOuter) {
+        const lum = luma[row + gx];
+        if (Math.abs(lum - ringMedL) <= outlierGate) {
+          inlierSum += lum;
+          inlierCnt++;
+          sXX += offX * offX;
+          sYY += offY * offY;
+          sXY += offX * offY;
+          sXL += offX * lum;
+          sYL += offY * lum;
+          inlierPts.push({ offX, offY, lum });
+        }
+      }
+    }
+  }
+
+  const meanBgL = inlierCnt > 4 ? inlierSum / inlierCnt : ringMedL;
+  const det = sXX * sYY - sXY * sXY;
+  const gxL = Math.abs(det) > 1e-3 ? (sXL * sYY - sYL * sXY) / det : 0;
+  const gyL = Math.abs(det) > 1e-3 ? (sXX * sYL - sXY * sXL) / det : 0;
+
+  let planeResSq = 0;
+  for (let k = 0; k < inlierPts.length; k++) {
+    const pt = inlierPts[k];
+    const pred = meanBgL + gxL * pt.offX + gyL * pt.offY;
+    const d = pt.lum - pred;
+    planeResSq += d * d;
+  }
+  const planeResStd = inlierPts.length > 4 ? Math.sqrt(planeResSq / inlierPts.length) : 4;
+
+  // Local 3x3 smoothed curvature on clean annulus (dist in 1.18*starR .. 1.88*starR):
+  // Blurry foreground bokeh (chickpeas/table) has low local 2nd-derivative curvature (~1.2-2.4 -> high texTrust),
+  // while high-frequency periodic textures (Test #4 sine waves) curve sharply locally (~8-12 -> texTrust 0.25).
+  const lm3 = new Float32Array(total);
+  for (let gy = 1; gy < winH - 1; gy++) {
+    const row = gy * winW;
+    for (let gx = 1; gx < winW - 1; gx++) {
+      const i = row + gx;
+      lm3[i] = (
+        luma[i - winW - 1] + luma[i - winW] + luma[i - winW + 1] +
+        luma[i - 1] + luma[i] + luma[i + 1] +
+        luma[i + winW - 1] + luma[i + winW] + luma[i + winW + 1]
+      ) / 9;
+    }
+  }
+  const annCurvs: number[] = [];
+  for (let gy = 4; gy < winH - 4; gy += 2) {
+    const offY = gy + 0.5 - localCy;
+    if (Math.abs(offY) > annOuter) continue;
+    const row = gy * winW;
+    for (let gx = 4; gx < winW - 4; gx += 2) {
+      const offX = gx + 0.5 - localCx;
+      const dist = Math.hypot(offX, offY);
+      if (dist > annInner && dist <= annOuter) {
+        const i = row + gx;
+        const cX = Math.abs(lm3[i] - 0.5 * (lm3[i - 3] + lm3[i + 3]));
+        const cY = Math.abs(lm3[i] - 0.5 * (lm3[i - 3 * winW] + lm3[i + 3 * winW]));
+        annCurvs.push(Math.hypot(cX, cY));
+      }
+    }
+  }
+  let localAnnCurv = 1.5;
+  if (annCurvs.length > 6) {
+    const sortedAnnC = Float32Array.from(annCurvs).sort();
+    localAnnCurv = sortedAnnC[Math.floor(sortedAnnC.length * 0.65)];
+  }
+  void planeResStd;
+
+  // High-frequency noise standard deviation from clean outer corners of the box
+  let sumDiff = 0, sumDiffSq = 0, borderCount = 0;
+  const innerCheckR = starR * 1.18;
   for (let ry = 0; ry < sh; ry++) {
     const gy = sy + ry;
     const offY = gy + 0.5 - localCy;
     for (let rx = 0; rx < sw; rx++) {
       const gx = sx + rx;
       const offX = gx + 0.5 - localCx;
-      const dist = Math.hypot(offX, offY);
-      if (dist > innerCheckR) {
-        const p4 = (gy * winW + gx) * 4;
+      if (Math.hypot(offX, offY) > innerCheckR) {
         const lum = luma[gy * winW + gx];
-        bgR += data[p4];
-        bgG += data[p4 + 1];
-        bgB += data[p4 + 2];
-        bgCnt++;
-        sXX += offX * offX;
-        sYY += offY * offY;
-        sXY += offX * offY;
-        sXL += offX * lum;
-        sYL += offY * lum;
-        sL += lum;
-
-        const diff = lum - medianSub[ry * sw + rx];
-        sumDiff += diff;
-        sumDiffSq += diff * diff;
-        borderCount++;
-      }
-    }
-  }
-
-  const meanBgR = bgCnt > 0 ? bgR / bgCnt : 128;
-  const meanBgG = bgCnt > 0 ? bgG / bgCnt : 128;
-  const meanBgB = bgCnt > 0 ? bgB / bgCnt : 128;
-  const meanBgL = bgCnt > 0 ? sL / bgCnt : 128;
-
-  const det = sXX * sYY - sXY * sXY;
-  const gxL = Math.abs(det) > 1e-3 ? (sXL * sYY - sYL * sXY) / det : 0;
-  const gyL = Math.abs(det) > 1e-3 ? (sXX * sYL - sXY * sXL) / det : 0;
-
-  let planeResSq = 0;
-  if (bgCnt > 4) {
-    for (let ry = 0; ry < sh; ry++) {
-      const gy = sy + ry;
-      const offY = gy + 0.5 - localCy;
-      for (let rx = 0; rx < sw; rx++) {
-        const gx = sx + rx;
-        const offX = gx + 0.5 - localCx;
-        if (Math.hypot(offX, offY) > innerCheckR) {
-          const pred = meanBgL + gxL * offX + gyL * offY;
-          const d = luma[gy * winW + gx] - pred;
-          planeResSq += d * d;
+        if (Math.abs(lum - ringMedL) <= outlierGate * 1.4) {
+          const diff = lum - medianSub[ry * sw + rx];
+          sumDiff += diff;
+          sumDiffSq += diff * diff;
+          borderCount++;
         }
       }
     }
   }
-  const planeResStd = bgCnt > 4 ? Math.sqrt(planeResSq / bgCnt) : 4;
-
   const meanDiff = borderCount > 0 ? sumDiff / borderCount : 0;
   const variance = borderCount > 1 ? Math.max(0, sumDiffSq / borderCount - meanDiff * meanDiff) : 0;
   const noiseStd = Math.sqrt(variance);
-  const threshold = Math.min(18, Math.max(4.5, 3.8 + noiseStd * 1.1));
+  const threshold = Math.min(18, Math.max(4.0, 3.4 + noiseStd * 1.05));
 
-  // Estimate effective sparkle opacity & color by comparing core pixels vs clean background
-  let coreR = 0, coreG = 0, coreB = 0, coreCnt = 0;
+  // 2) Pass-1 tight 4-point star harmonic background: keeps the 4 diagonal concavities KNOWN so nearby blurry
+  //    objects (chickpeas/highlights) anchor the local surface without bleeding false +40 residuals under the star.
+  const exclMask = new Uint8Array(total);
+  const pad = Math.max(6, Math.round(starR * 0.25));
+  const hx0 = Math.max(0, sx - pad);
+  const hy0 = Math.max(0, sy - pad);
+  const hx1 = Math.min(winW, sx + sw + pad);
+  const hy1 = Math.min(winH, sy + sh + pad);
+  const hw = hx1 - hx0;
+  const hh = hy1 - hy0;
+
+  const exclR = Math.max(8, starR * 1.06);
+  for (let gy = hy0; gy < hy1; gy++) {
+    const offY = gy + 0.5 - localCy;
+    const v = Math.abs(offY) / exclR;
+    const row = gy * winW;
+    for (let gx = hx0; gx < hx1; gx++) {
+      const offX = gx + 0.5 - localCx;
+      const u = Math.abs(offX) / exclR;
+      const starNorm = Math.pow(Math.min(1.5, u), 0.58) + Math.pow(Math.min(1.5, v), 0.58);
+      if (starNorm <= 1.06 && u <= 1.08 && v <= 1.08) {
+        exclMask[row + gx] = 1;
+      }
+    }
+  }
+
+  let harm = computeHarmonicBackground(data, winW, winH, exclMask, hx0, hy0, hw, hh, 44);
+
+  // Estimate effective sparkle opacity & color at the star core relative to harmonic background
+  let coreR = 0, coreG = 0, coreB = 0, coreBgL = 0, coreCnt = 0;
   for (let ry = 0; ry < sh; ry++) {
     const gy = sy + ry;
     const dy = Math.abs(gy + 0.5 - localCy) / starR;
@@ -836,6 +1064,7 @@ export function buildSparkleAlphaAndMask(
         coreR += data[p4];
         coreG += data[p4 + 1];
         coreB += data[p4 + 2];
+        coreBgL += harm.l[(gy - hy0) * hw + (gx - hx0)];
         coreCnt++;
       }
     }
@@ -848,46 +1077,55 @@ export function buildSparkleAlphaAndMask(
     const avgCoreG = coreG / coreCnt;
     const avgCoreB = coreB / coreCnt;
     const avgCoreL = 0.299 * avgCoreR + 0.587 * avgCoreG + 0.114 * avgCoreB;
+    const avgBgCoreL = coreBgL / coreCnt;
 
-    if (avgCoreL >= meanBgL - 4) {
+    if (avgCoreL >= avgBgCoreL - 4) {
       logoColor = [255, 255, 255];
-      const denom = Math.max(24, 255 - meanBgL);
-      peakOpacity = Math.max(0.18, Math.min(0.92, (avgCoreL - meanBgL) / denom));
+      const denom = Math.max(24, 255 - avgBgCoreL);
+      peakOpacity = Math.max(0.18, Math.min(0.92, (avgCoreL - avgBgCoreL) / denom));
     } else {
       logoColor = [16, 16, 20];
-      const denom = Math.max(24, meanBgL - 16);
-      peakOpacity = Math.max(0.18, Math.min(0.92, (meanBgL - avgCoreL) / denom));
+      const denom = Math.max(24, avgBgCoreL - 16);
+      peakOpacity = Math.max(0.18, Math.min(0.92, (avgBgCoreL - avgCoreL) / denom));
     }
   }
 
   const isLightLogo = logoColor[0] > 128;
-  const boxS = Math.max(12, Math.round(region.starSize));
-  const tplX0 = localCx - boxS * 0.5;
-  const tplY0 = localCy - boxS * 0.5;
+  const baseBoxS = Math.max(12, Math.round(region.starSize));
 
-  // Auto-fit 4-point star concavity power against observed residual over clean bgPlaneL
-  // so both thin Bezier stars (power ~0.34) and thicker stars (power ~0.58) match with zero halo.
-  const powerCandidates = [0.34, 0.40, 0.46, 0.52, 0.58, 0.64];
-  let bestPower = 0.52;
-  let bestPowerScore = -1e9;
-  const maxHaloR = starR * 1.35;
+  // Joint local coordinate + scale + shape fit directly against harmonic background residual
+  // (harm.l already strips slow bokeh/chickpeas/lighting gradients so the star contour snaps cleanly to sub-pixel accuracy)
+  const rawResFull = new Float32Array(sw * sh);
+  for (let ry = 0; ry < sh; ry++) {
+    const gy = sy + ry;
+    const gRow = gy * winW;
+    const hRow = (gy - hy0) * hw - hx0;
+    const sRow = ry * sw;
+    for (let rx = 0; rx < sw; rx++) {
+      const gx = sx + rx;
+      const bgH = harm.l[hRow + gx];
+      const d = isLightLogo ? luma[gRow + gx] - bgH : bgH - luma[gRow + gx];
+      // Clamp negative ringing slightly so dark compression undershoot doesn't distort star NCC
+      rawResFull[sRow + rx] = d > -4 ? d : -4;
+    }
+  }
 
-  for (const pw of powerCandidates) {
-    const candTpl = generateSparkleTemplate(boxS, pw);
+  const evalShapeNcc = (candCx: number, candCy: number, candBoxS: number, pw: number, ratio: number): number => {
+    const candTpl = generateSparkleTemplate(candBoxS, pw, ratio);
+    const tx0 = candCx - candBoxS * 0.5;
+    const ty0 = candCy - candBoxS * 0.5;
+    const stride = sw > 76 ? 2 : 1;
     let sRes = 0, sTpl = 0, sRT = 0, sTT = 0, sRR = 0, n = 0;
-    for (let ry = 0; ry < sh; ry++) {
+    for (let ry = 0; ry < sh; ry += stride) {
       const gy = sy + ry;
-      const offY = gy + 0.5 - localCy;
-      const ty = Math.floor(gy + 0.5 - tplY0);
-      if (ty < 0 || ty >= boxS) continue;
-      for (let rx = 0; rx < sw; rx++) {
+      const ty = Math.floor(gy + 0.5 - ty0);
+      const tRow = ty >= 0 && ty < candBoxS ? ty * candBoxS : -1;
+      const rRow = ry * sw;
+      for (let rx = 0; rx < sw; rx += stride) {
         const gx = sx + rx;
-        const offX = gx + 0.5 - localCx;
-        const tx = Math.floor(gx + 0.5 - tplX0);
-        if (tx < 0 || tx >= boxS) continue;
-        const tVal = candTpl[ty * boxS + tx];
-        const bgPlaneL = Math.max(0, Math.min(255, meanBgL + gxL * offX + gyL * offY));
-        const res = isLightLogo ? luma[gy * winW + gx] - bgPlaneL : bgPlaneL - luma[gy * winW + gx];
+        const tx = Math.floor(gx + 0.5 - tx0);
+        const tVal = tRow >= 0 && tx >= 0 && tx < candBoxS ? candTpl[tRow + tx] : 0;
+        const res = rawResFull[rRow + rx];
         sRes += res;
         sTpl += tVal;
         sRT += res * tVal;
@@ -896,42 +1134,183 @@ export function buildSparkleAlphaAndMask(
         n++;
       }
     }
-    if (n > 16) {
-      const vR = Math.max(0, sRR - (sRes * sRes) / n);
-      const vT = Math.max(0, sTT - (sTpl * sTpl) / n);
-      const den = Math.sqrt(vR * vT);
-      const corr = den > 1e-3 ? (sRT - (sRes * sTpl) / n) / den : 0;
-      if (corr > bestPowerScore) {
-        bestPowerScore = corr;
-        bestPower = pw;
+    if (n < 16) return -1;
+    const vR = Math.max(0, sRR - (sRes * sRes) / n);
+    const vT = Math.max(0, sTT - (sTpl * sTpl) / n);
+    const den = Math.sqrt(vR * vT);
+    return den > 1e-3 ? (sRT - (sRes * sTpl) / n) / den : -1;
+  };
+
+  let fitCx = localCx;
+  let fitCy = localCy;
+  let fitBoxS = baseBoxS;
+  let fitPower = 0.54;
+  let fitRatio = 0.44;
+  let bestShapeScore = -1e9;
+
+  // Step 1: Coarse joint scale & concavity sweep (including smaller scales 0.68..0.88 if bokeh inflated initial size)
+  for (const scaleMult of [0.68, 0.78, 0.88, 0.96, 1.0, 1.08, 1.16]) {
+    const candBox = Math.max(12, Math.round(baseBoxS * scaleMult));
+    for (const pw of [0.36, 0.46, 0.56, 0.66, 0.74]) {
+      const sc = evalShapeNcc(fitCx, fitCy, candBox, pw, fitRatio);
+      if (sc > bestShapeScore) {
+        bestShapeScore = sc;
+        fitBoxS = candBox;
+        fitPower = pw;
       }
     }
   }
 
-  const tpl = generateSparkleTemplate(boxS, bestPower);
+  // Step 2: Refine center (dx, dy) and scale around best fit
+  for (const stepPx of [2, 1]) {
+    let improved = true;
+    let guard = 0;
+    while (improved && guard++ < 5) {
+      improved = false;
+      for (const [dx, dy, ds] of [
+        [-stepPx, 0, 0],
+        [stepPx, 0, 0],
+        [0, -stepPx, 0],
+        [0, stepPx, 0],
+        [0, 0, -stepPx * 2],
+        [0, 0, stepPx * 2]
+      ]) {
+        const nCx = fitCx + dx;
+        const nCy = fitCy + dy;
+        const nBox = Math.max(12, fitBoxS + ds);
+        const sc = evalShapeNcc(nCx, nCy, nBox, fitPower, fitRatio);
+        if (sc > bestShapeScore + 0.0015) {
+          bestShapeScore = sc;
+          fitCx = nCx;
+          fitCy = nCy;
+          fitBoxS = nBox;
+          improved = true;
+        }
+      }
+    }
+  }
+
+  // Step 3: Fine power + starRadiusRatio polish
+  for (const rCand of [0.40, 0.44, 0.48, 0.52]) {
+    for (let pw = Math.max(0.28, fitPower - 0.1); pw <= Math.min(0.78, fitPower + 0.101); pw += 0.04) {
+      const pRounded = Math.round(pw * 100) / 100;
+      const sc = evalShapeNcc(fitCx, fitCy, fitBoxS, pRounded, rCand);
+      if (sc > bestShapeScore + 0.001) {
+        bestShapeScore = sc;
+        fitPower = pRounded;
+        fitRatio = rCand;
+      }
+    }
+  }
+
+  // Pass-2 tight harmonic background anchored strictly outside the fitted star silhouette (+2px),
+  // then one rapid local polish so chickpeas/highlights near corners never bias residual luminance.
+  {
+    const pass2Tpl = generateSparkleTemplate(fitBoxS, fitPower, fitRatio);
+    const p2x0 = fitCx - fitBoxS * 0.5;
+    const p2y0 = fitCy - fitBoxS * 0.5;
+    exclMask.fill(0);
+    for (let gy = hy0; gy < hy1; gy++) {
+      const ty = Math.floor(gy + 0.5 - p2y0);
+      if (ty < -2 || ty >= fitBoxS + 2) continue;
+      for (let gx = hx0; gx < hx1; gx++) {
+        const tx = Math.floor(gx + 0.5 - p2x0);
+        if (tx < -2 || tx >= fitBoxS + 2) continue;
+        let hit = false;
+        for (let oy = -2; oy <= 2 && !hit; oy++) {
+          const ny = ty + oy;
+          if (ny < 0 || ny >= fitBoxS) continue;
+          for (let ox = -2; ox <= 2; ox++) {
+            const nx = tx + ox;
+            if (nx >= 0 && nx < fitBoxS && pass2Tpl[ny * fitBoxS + nx] > 0.025) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit) exclMask[gy * winW + gx] = 1;
+      }
+    }
+    harm = computeHarmonicBackground(data, winW, winH, exclMask, hx0, hy0, hw, hh, 56);
+
+    for (let ry = 0; ry < sh; ry++) {
+      const gy = sy + ry;
+      const gRow = gy * winW;
+      const hRow = (gy - hy0) * hw - hx0;
+      const sRow = ry * sw;
+      for (let rx = 0; rx < sw; rx++) {
+        const gx = sx + rx;
+        const bgH = harm.l[hRow + gx];
+        const d = isLightLogo ? luma[gRow + gx] - bgH : bgH - luma[gRow + gx];
+        rawResFull[sRow + rx] = d > -4 ? d : -4;
+      }
+    }
+    bestShapeScore = evalShapeNcc(fitCx, fitCy, fitBoxS, fitPower, fitRatio);
+    for (const [dx, dy, ds] of [[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-2],[0,0,2]]) {
+      const sc = evalShapeNcc(fitCx + dx, fitCy + dy, Math.max(12, fitBoxS + ds), fitPower, fitRatio);
+      if (sc > bestShapeScore + 0.002) {
+        bestShapeScore = sc;
+        fitCx += dx;
+        fitCy += dy;
+        fitBoxS = Math.max(12, fitBoxS + ds);
+      }
+    }
+  }
+
+  // Re-estimate core peakOpacity centered on the refined (fitCx, fitCy, fitBoxS)
+  const fitStarR = Math.max(4, fitBoxS * fitRatio);
+  let refCoreR = 0, refCoreG = 0, refCoreB = 0, refCoreBgL = 0, refCoreCnt = 0;
+  for (let ry = 0; ry < sh; ry++) {
+    const gy = sy + ry;
+    const dy = Math.abs(gy + 0.5 - fitCy) / fitStarR;
+    for (let rx = 0; rx < sw; rx++) {
+      const gx = sx + rx;
+      const dx = Math.abs(gx + 0.5 - fitCx) / fitStarR;
+      if (dx <= 0.42 && dy <= 0.42 && Math.pow(dx, fitPower) + Math.pow(dy, fitPower) <= 0.36) {
+        const p4 = (gy * winW + gx) * 4;
+        refCoreR += data[p4];
+        refCoreG += data[p4 + 1];
+        refCoreB += data[p4 + 2];
+        refCoreBgL += harm.l[(gy - hy0) * hw + (gx - hx0)];
+        refCoreCnt++;
+      }
+    }
+  }
+  if (refCoreCnt > 4) {
+    const avgCoreL = 0.299 * (refCoreR / refCoreCnt) + 0.587 * (refCoreG / refCoreCnt) + 0.114 * (refCoreB / refCoreCnt);
+    const avgBgCoreL = refCoreBgL / refCoreCnt;
+    if (isLightLogo) {
+      peakOpacity = Math.max(0.18, Math.min(0.92, (avgCoreL - avgBgCoreL) / Math.max(24, 255 - avgBgCoreL)));
+    } else {
+      peakOpacity = Math.max(0.18, Math.min(0.92, (avgBgCoreL - avgCoreL) / Math.max(24, avgBgCoreL - 16)));
+    }
+  }
+
+  const tpl = generateSparkleTemplate(fitBoxS, fitPower, fitRatio);
+  const tplX0 = fitCx - fitBoxS * 0.5;
+  const tplY0 = fitCy - fitBoxS * 0.5;
+  const maxHaloR = Math.max(fitStarR * 1.55, starR * 1.55, halfSpan * 0.98);
   const alphaMap = new Float32Array(total);
   const subMask = new Uint8Array(sw * sh);
 
-  // Precompute local empirical alpha grid (and 3x3 smoothed version for interior texture preservation)
+  // Precompute local empirical alpha grid against harmonic background
   const empRawGrid = new Float32Array(sw * sh);
   const resGrid = new Float32Array(sw * sh);
   for (let ry = 0; ry < sh; ry++) {
     const gy = sy + ry;
-    const offY = gy + 0.5 - localCy;
     for (let rx = 0; rx < sw; rx++) {
       const gx = sx + rx;
-      const offX = gx + 0.5 - localCx;
       const idxSub = ry * sw + rx;
       const idxFull = gy * winW + gx;
-      const bgPlaneL = Math.max(0, Math.min(255, meanBgL + gxL * offX + gyL * offY));
-      const signedResidual = isLightLogo ? luma[idxFull] - bgPlaneL : bgPlaneL - luma[idxFull];
-      const empDenom = isLightLogo ? Math.max(24, 255 - bgPlaneL) : Math.max(24, bgPlaneL - 16);
+      const bgH = Math.max(0, Math.min(255, harm.l[(gy - hy0) * hw + (gx - hx0)]));
+      const signedResidual = isLightLogo ? luma[idxFull] - bgH : bgH - luma[idxFull];
+      const empDenom = isLightLogo ? Math.max(24, 255 - bgH) : Math.max(24, bgH - 16);
       resGrid[idxSub] = signedResidual;
       empRawGrid[idxSub] = Math.min(0.92, Math.max(0, signedResidual / empDenom));
     }
   }
 
-  // Edge-preserving 3x3 smooth on empRawGrid so interior grid noise averages out WITHOUT smearing across the sharp star boundary
+  // Edge-preserving 3x3 bilateral smooth on empRawGrid for sharp star contour transitions
   const empSmoothGrid = new Float32Array(sw * sh);
   for (let ry = 0; ry < sh; ry++) {
     for (let rx = 0; rx < sw; rx++) {
@@ -946,7 +1325,7 @@ export function buildSparkleAlphaAndMask(
           const nbVal = empRawGrid[ny * sw + nx];
           const diff = nbVal - centerVal;
           const spatial = ox === 0 && oy === 0 ? 4 : (ox === 0 || oy === 0 ? 2 : 1);
-          const rangeW = Math.exp(-(diff * diff) / 0.008);
+          const rangeW = Math.exp(-(diff * diff) / 0.0012);
           const w = spatial * rangeW;
           sum += nbVal * w;
           wSum += w;
@@ -956,49 +1335,116 @@ export function buildSparkleAlphaAndMask(
     }
   }
 
-  // High texTrust (~0.98) on smooth/photo/video-mean backgrounds lets empirical alpha capture exact
-  // Bezier edge + shadowBlur + core falloff (while edge-preserving 3x3 smoothing keeps sharp grid lines intact).
-  // Low texTrust (~0.25) on heavy periodic textures preserves synthetic/woven texture energy.
-  const texTrust = Math.max(0.25, Math.min(0.98, 1 - Math.max(0, planeResStd - 2.5) / 14));
+  // Smooth empirical alpha inside the star core over 5x5 so 1px background grid lines stay mathematically intact
+  // while low-frequency shadowBlur glow and concavity differences are tracked cleanly
+  const empCoreGrid = new Float32Array(sw * sh);
+  for (let ry = 0; ry < sh; ry++) {
+    for (let rx = 0; rx < sw; rx++) {
+      let sA = 0, wA = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        const ny = ry + oy;
+        if (ny < 0 || ny >= sh) continue;
+        for (let ox = -2; ox <= 2; ox++) {
+          const nx = rx + ox;
+          if (nx < 0 || nx >= sw) continue;
+          const dist2 = ox * ox + oy * oy;
+          const w = dist2 === 0 ? 4 : dist2 <= 2 ? 2 : 1;
+          sA += empRawGrid[ny * sw + nx] * w;
+          wA += w;
+        }
+      }
+      empCoreGrid[ry * sw + rx] = wA > 0 ? sA / wA : empRawGrid[ry * sw + rx];
+    }
+  }
+
+  // Build distance-to-template band so contour extension captures wide borders & H.264 ringing
+  // without leaking into separate nearby bokeh objects
+  const subTplGrid = new Float32Array(sw * sh);
+  for (let ry = 0; ry < sh; ry++) {
+    const gy = sy + ry;
+    const ty = Math.floor(gy + 0.5 - tplY0);
+    if (ty < 0 || ty >= fitBoxS) continue;
+    for (let rx = 0; rx < sw; rx++) {
+      const gx = sx + rx;
+      const tx = Math.floor(gx + 0.5 - tplX0);
+      if (tx >= 0 && tx < fitBoxS) {
+        subTplGrid[ry * sw + rx] = tpl[ty * fitBoxS + tx];
+      }
+    }
+  }
+  const nearTemplateBand = new Uint8Array(sw * sh);
+  const bandR = 4;
+  for (let ry = 0; ry < sh; ry++) {
+    for (let rx = 0; rx < sw; rx++) {
+      if (subTplGrid[ry * sw + rx] > 0.025) {
+        const yMin = Math.max(0, ry - bandR);
+        const yMax = Math.min(sh - 1, ry + bandR);
+        const xMin = Math.max(0, rx - bandR);
+        const xMax = Math.min(sw - 1, rx + bandR);
+        for (let ny = yMin; ny <= yMax; ny++) {
+          const nRow = ny * sw;
+          for (let nx = xMin; nx <= xMax; nx++) {
+            if ((nx - rx) * (nx - rx) + (ny - ry) * (ny - ry) <= bandR * bandR) {
+              nearTemplateBand[nRow + nx] = 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Empirical trust driven by local 3x3 smoothed curvature (localAnnCurv):
+  // Smooth / bokeh / chickpeas (localAnnCurv <= 2.6) -> texTrust ~ 0.96;
+  // Periodic high-frequency sine waves (localAnnCurv ~ 8.5, Test #4) -> texTrust = 0.25 so wave patterns stay 100% crisp.
+  const texTrust = Math.max(0.25, Math.min(0.98, 1 - Math.max(0, localAnnCurv - 2.6) / 5.5));
 
   for (let ry = 0; ry < sh; ry++) {
     const gy = sy + ry;
-    const offY = gy + 0.5 - localCy;
-    const ty = Math.floor(gy + 0.5 - tplY0);
+    const offY = gy + 0.5 - fitCy;
     for (let rx = 0; rx < sw; rx++) {
       const gx = sx + rx;
-      const offX = gx + 0.5 - localCx;
-      const tx = Math.floor(gx + 0.5 - tplX0);
+      const offX = gx + 0.5 - fitCx;
       const idxSub = ry * sw + rx;
       const idxFull = gy * winW + gx;
 
-      let tplA = 0;
-      if (tx >= 0 && tx < boxS && ty >= 0 && ty < boxS) {
-        tplA = tpl[ty * boxS + tx];
-      }
-
+      const tplA = subTplGrid[idxSub];
       const radial = Math.hypot(offX, offY);
       const signedResidual = resGrid[idxSub];
-      const empRaw = empRawGrid[idxSub];
       const empSmooth = empSmoothGrid[idxSub];
+      const empCore = empCoreGrid[idxSub];
       const tplBase = tplA * peakOpacity;
       let a = 0;
 
-      if (tplA >= 0.78) {
-        a = tplBase * (1 - texTrust) + empSmooth * texTrust;
-      } else if (tplA > 0.02) {
-        if (signedResidual < Math.max(2.2, noiseStd * 0.75) && tplA < 0.45) {
-          a = 0;
-        } else {
-          a = tplBase * (1 - texTrust) + empRaw * texTrust;
-        }
-      } else if (radial <= maxHaloR && signedResidual > Math.max(2.4, noiseStd * 0.85)) {
-        a = Math.min(0.85, empRaw * texTrust);
+      const coreMix = Math.max(0, Math.min(1, (tplA - 0.35) / 0.45));
+      const empBlend = empSmooth * (1 - coreMix) + empCore * coreMix;
+      // Inside core keep 1px background grid lines crisp; along contour on low-curvature backgrounds track empirical rim cleanly
+      let empWeight = coreMix > 0.25 ? Math.min(0.72, texTrust * 0.72) : texTrust;
+      if (texTrust > 0.65 && tplA <= 0.55 && empSmooth > tplBase + 0.06) {
+        empWeight = Math.max(empWeight, 0.90);
       }
 
-      alphaMap[idxFull] = a > 0.015 ? Math.min(0.92, a) : 0;
+      // Guard against dark H.264 ringing / undershoot right along star tips:
+      // NEVER subtract light logo alpha from a pixel whose observed luminance is already <= harmonic background
+      if (signedResidual <= 1.0 && noiseStd < 6.0 && texTrust > 0.6) {
+        a = 0;
+      } else if (signedResidual <= -2.0 && texTrust > 0.6) {
+        a = 0;
+      } else if (tplA > 0.015) {
+        a = tplBase * (1 - empWeight) + empBlend * empWeight;
+      } else if ((nearTemplateBand[idxSub] || radial <= maxHaloR) && texTrust > 0.5 && signedResidual > Math.max(1.0, noiseStd * 0.45)) {
+        a = Math.min(0.88, empSmooth * Math.max(texTrust, 0.86));
+      }
 
-      if (tplA > 0.14 || (radial <= maxHaloR && signedResidual > Math.max(2.4, threshold * 0.6))) {
+      alphaMap[idxFull] = a > 0.005 ? Math.min(0.92, a) : 0;
+
+      // Submask includes core template, positive contour/white-rim residuals, AND adjacent dark H.264 ringing around tips
+      const isRingingDark = nearTemplateBand[idxSub] && signedResidual < -Math.max(4.5, noiseStd * 1.4);
+      if (
+        tplA > 0.06 ||
+        (tplA > 0.015 && signedResidual > Math.max(1.5, threshold * 0.45)) ||
+        (nearTemplateBand[idxSub] && signedResidual > Math.max(2.0, threshold * 0.5)) ||
+        isRingingDark
+      ) {
         subMask[idxSub] = 1;
       }
     }
@@ -1099,154 +1545,598 @@ export function buildSparkleAlphaAndMask(
 }
 
 /**
- * FEATURE 1.2: Exact Mathematical Restoration (Zero Blur):
+ * FEATURE 1.2: Exact Mathematical Restoration + Closed-Loop Ghost & Contour Elimination:
  * 1) Reverse Alpha Blending: C_original = clamp((C_watermarked - alpha * C_logo) / (1 - alpha), 0, 255)
- * 2) Gradient-Weighted Micro-Inpainting Pass restricted strictly to pixels where alpha > 0.02
- *    (specifically targeting anti-aliased 4-point star edges & JPEG/YUV420 chroma halos without blurring interior texture).
+ * 2) Closed-Loop Harmonic Residual Neutralization: detects and strips any remaining low-frequency
+ *    ghost silhouette relative to the surrounding clean boundary without damping high-frequency texture.
+ * 3) Clean Exterior-Anchored Contour Micro-Inpainting along the star edge & dilated halo rim.
  */
 export function reverseAlphaAndMicroInpaint(
   origData: Uint8ClampedArray,
   winW: number,
   winH: number,
   alphaMap: Float32Array,
-  logoColor: [number, number, number]
+  logoColor: [number, number, number],
+  binaryMask?: Uint8Array
 ): Uint8ClampedArray {
   const out = new Uint8ClampedArray(origData);
   const total = winW * winH;
   const [lr, lg, lb] = logoColor;
 
-  // Compute clean outer background average chroma offset to suppress YUV420 chroma fringing
-  let bgDr = 0, bgDg = 0, bgDb = 0, bgCnt = 0;
-  for (let i = 0; i < total; i++) {
-    if (alphaMap[i] <= 0.02) {
-      const p4 = i * 4;
-      const lum = 0.299 * origData[p4] + 0.587 * origData[p4 + 1] + 0.114 * origData[p4 + 2];
-      bgDr += origData[p4] - lum;
-      bgDg += origData[p4 + 1] - lum;
-      bgDb += origData[p4 + 2] - lum;
-      bgCnt++;
+  // Determine effective mask bounding the watermark + anti-aliased edge / halo
+  let effMask: Uint8Array;
+  if (binaryMask && binaryMask.length === total) {
+    effMask = binaryMask;
+  } else {
+    const rawM = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (alphaMap[i] > 0.015) rawM[i] = 1;
+    }
+    effMask = dilateMask(rawM, winW, winH, 2);
+  }
+
+  // Find bounding box of effMask
+  let minX = winW, minY = winH, maxX = -1, maxY = -1;
+  for (let y = 0; y < winH; y++) {
+    const row = y * winW;
+    for (let x = 0; x < winW; x++) {
+      if (effMask[row + x]) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
     }
   }
-  const avgDr = bgCnt > 0 ? bgDr / bgCnt : 0;
-  const avgDg = bgCnt > 0 ? bgDg / bgCnt : 0;
-  const avgDb = bgCnt > 0 ? bgDb / bgCnt : 0;
+  if (maxX < minX || maxY < minY) return out;
 
-  // Step A: Exact Reverse Alpha Blending where alpha > 0.02
+  // Compute seamless harmonic continuation B_harm(x,y) inside effMask from clean exterior boundary
+  const bx0 = Math.max(0, minX - 4);
+  const by0 = Math.max(0, minY - 4);
+  const bx1 = Math.min(winW, maxX + 5);
+  const by1 = Math.min(winH, maxY + 5);
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
+  const harm = computeHarmonicBackground(origData, winW, winH, effMask, bx0, by0, bw, bh, 52);
+
+  // Unclamped float buffers across Step A -> Step A2 -> Step A3 prevent zero-clamping dark bias on compressed frames
+  const workR = new Float32Array(total);
+  const workG = new Float32Array(total);
+  const workB = new Float32Array(total);
   for (let i = 0; i < total; i++) {
-    const a = alphaMap[i];
-    if (a <= 0.02) continue;
-    const safeA = Math.min(0.92, a);
-    const inv = 1 / (1 - safeA);
     const p4 = i * 4;
-
-    let r = (origData[p4] - safeA * lr) * inv;
-    let g = (origData[p4 + 1] - safeA * lg) * inv;
-    let b = (origData[p4 + 2] - safeA * lb) * inv;
-
-    if (safeA > 0.58) {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const chromaBlend = Math.min(0.22, (safeA - 0.58) * 0.65);
-      r = r * (1 - chromaBlend) + (lum + avgDr) * chromaBlend;
-      g = g * (1 - chromaBlend) + (lum + avgDg) * chromaBlend;
-      b = b * (1 - chromaBlend) + (lum + avgDb) * chromaBlend;
-    }
-
-    out[p4] = clampByte(Math.round(r));
-    out[p4 + 1] = clampByte(Math.round(g));
-    out[p4 + 2] = clampByte(Math.round(b));
-    out[p4 + 3] = origData[p4 + 3];
+    workR[i] = origData[p4];
+    workG[i] = origData[p4 + 1];
+    workB[i] = origData[p4 + 2];
   }
 
-  // Build geometric 2px boundary-ring map around the sparkle contour:
-  // - Any pixel with a > 0.015 within 2px of exterior (a <= 0.03) gets edge repair (strongest on outer 1px)
-  // - Any pixel with a <= 0.015 immediately 8-adjacent to a > 0.05 gets gentle 1px outer-halo repair
-  // - All interior pixels (> 2px inside the contour) stay at edgeStrength = 0 for 100% texture preservation!
+  const isLightLogo = lr > 128;
+
+  // Step A: Exact Reverse Alpha Blending with local harmonic chroma stabilization & dark-overshoot protection
+  for (let py = 0; py < bh; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    const hRow = py * bw;
+    for (let px = 0; px < bw; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      const a = alphaMap[gi];
+      if (a <= 0.005) continue;
+
+      const p4 = gi * 4;
+      const hi = hRow + px;
+      const hL = harm.l[hi];
+      const origL = 0.299 * origData[p4] + 0.587 * origData[p4 + 1] + 0.114 * origData[p4 + 2];
+
+      // If pixel is darker than background (e.g., H.264 ringing), skip reverse-alpha subtraction so tips never crush black
+      if ((isLightLogo && origL < hL - 2.0) || (!isLightLogo && origL > hL + 2.0)) {
+        continue;
+      }
+
+      const safeA = Math.min(0.92, a);
+      const inv = 1 / (1 - safeA);
+
+      let r = (origData[p4] - safeA * lr) * inv;
+      let g = (origData[p4 + 1] - safeA * lg) * inv;
+      let b = (origData[p4 + 2] - safeA * lb) * inv;
+
+      if (safeA > 0.25) {
+        const locDr = harm.r[hi] - hL;
+        const locDg = harm.g[hi] - hL;
+        const locDb = harm.b[hi] - hL;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const chromaBlend = Math.min(0.72, (safeA - 0.25) * 1.15);
+        r = r * (1 - chromaBlend) + (lum + locDr) * chromaBlend;
+        g = g * (1 - chromaBlend) + (lum + locDg) * chromaBlend;
+        b = b * (1 - chromaBlend) + (lum + locDb) * chromaBlend;
+      }
+
+      workR[gi] = r;
+      workG[gi] = g;
+      workB[gi] = b;
+    }
+  }
+
+  // Measure outer-ring directional local curvature at step 3px on 3x3 smoothed luma.
+  // Blurry bokeh/chickpeas & dark slate have low local curvature (~1.2-2.5 -> texGate ~1.0),
+  // whereas oscillating periodic waves (sin(0.35*x)) have strong orthogonal curvature (~7-10 -> texGate = 0).
+  const ringLfGrid = new Float32Array(bw * bh);
+  const ringR = 1;
+  for (let py = 0; py < bh; py++) {
+    const gy = by0 + py;
+    const hRow = py * bw;
+    for (let px = 0; px < bw; px++) {
+      const gx = bx0 + px;
+      let sL = 0, c = 0;
+      const yMin = Math.max(0, gy - ringR);
+      const yMax = Math.min(winH - 1, gy + ringR);
+      const xMin = Math.max(0, gx - ringR);
+      const xMax = Math.min(winW - 1, gx + ringR);
+      for (let ny = yMin; ny <= yMax; ny++) {
+        const nRow = ny * winW;
+        for (let nx = xMin; nx <= xMax; nx++) {
+          const ni = nRow + nx;
+          sL += 0.299 * workR[ni] + 0.587 * workG[ni] + 0.114 * workB[ni];
+          c++;
+        }
+      }
+      ringLfGrid[hRow + px] = c > 0 ? sL / c : 128;
+    }
+  }
+
+  const ringCurvVals: number[] = [];
+  for (let py = 3; py < bh - 3; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    const hRow = py * bw;
+    for (let px = 3; px < bw - 3; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      if (effMask[gi]) continue;
+      const nearMask =
+        (gx > 3 && effMask[gi - 4]) ||
+        (gx < winW - 4 && effMask[gi + 4]) ||
+        (gy > 3 && effMask[gi - 4 * winW]) ||
+        (gy < winH - 4 && effMask[gi + 4 * winW]);
+      if (!nearMask) continue;
+      const hi = hRow + px;
+      const cX = Math.abs(ringLfGrid[hi] - 0.5 * (ringLfGrid[hi - 3] + ringLfGrid[hi + 3]));
+      const cY = Math.abs(ringLfGrid[hi] - 0.5 * (ringLfGrid[hi - 3 * bw] + ringLfGrid[hi + 3 * bw]));
+      ringCurvVals.push(Math.hypot(cX, cY));
+    }
+  }
+
+  let ringCurv = 1.4;
+  if (ringCurvVals.length > 6) {
+    const sortedCurv = Float32Array.from(ringCurvVals).sort();
+    ringCurv = Math.max(0.8, sortedCurv[Math.floor(sortedCurv.length * 0.65)]);
+  }
+
+  // Smooth/slate/bokeh scenes (ringCurv <= 3.6) get full closed-loop residual correction; periodic waves (ringCurv >= 6.4) skip damping
+  const texGate = Math.max(0, Math.min(1, 1 - (ringCurv - 3.6) / 2.8));
+  const deadZone = ringCurv > 3.2 ? ringCurv * 1.15 : 0;
+
+  // Step A2: Closed-Loop Harmonic Residual Ghost Neutralization (on unclamped float buffers)
+  let sumA2 = 0, sumAR = 0, sumAG = 0, sumAB = 0;
+  for (let py = 0; py < bh; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    const hRow = py * bw;
+    for (let px = 0; px < bw; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      if (!effMask[gi]) continue;
+      const a = alphaMap[gi];
+      if (a <= 0.025) continue;
+      const hi = hRow + px;
+      sumA2 += a * a;
+      sumAR += a * (workR[gi] - harm.r[hi]);
+      sumAG += a * (workG[gi] - harm.g[hi]);
+      sumAB += a * (workB[gi] - harm.b[hi]);
+    }
+  }
+  const maxA = 0.85;
+  const globBiasR = sumA2 > 1 ? sumAR / sumA2 : 0;
+  const globBiasG = sumA2 > 1 ? sumAG / sumA2 : 0;
+  const globBiasB = sumA2 > 1 ? sumAB / sumA2 : 0;
+
+  const snapR = new Float32Array(bw * bh);
+  const snapG = new Float32Array(bw * bh);
+  const snapB = new Float32Array(bw * bh);
+  for (let py = 0; py < bh; py++) {
+    const gOff = (by0 + py) * winW + bx0;
+    const hOff = py * bw;
+    for (let px = 0; px < bw; px++) {
+      const gi = gOff + px;
+      const hi = hOff + px;
+      snapR[hi] = workR[gi];
+      snapG[hi] = workG[gi];
+      snapB[hi] = workB[gi];
+    }
+  }
+
+  const lfCacheR = new Float32Array(bw * bh);
+  const lfCacheG = new Float32Array(bw * bh);
+  const lfCacheB = new Float32Array(bw * bh);
+
+  for (let py = 0; py < bh; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    const hRow = py * bw;
+    for (let px = 0; px < bw; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      const hi = hRow + px;
+      if (!effMask[gi]) {
+        lfCacheR[hi] = harm.r[hi];
+        lfCacheG[hi] = harm.g[hi];
+        lfCacheB[hi] = harm.b[hi];
+        continue;
+      }
+
+      let sR = 0, sG = 0, sB = 0, sW = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        const npy = py + oy;
+        if (npy < 0 || npy >= bh) continue;
+        const ngy = by0 + npy;
+        const ngRow = ngy * winW;
+        const nhRow = npy * bw;
+        for (let ox = -2; ox <= 2; ox++) {
+          const npx = px + ox;
+          if (npx < 0 || npx >= bw) continue;
+          const ngi = ngRow + (bx0 + npx);
+          const nhi = nhRow + npx;
+          const w = effMask[ngi] ? 1 : 1.8;
+          sR += snapR[nhi] * w;
+          sG += snapG[nhi] * w;
+          sB += snapB[nhi] * w;
+          sW += w;
+        }
+      }
+      const lfR = sR / sW;
+      const lfG = sG / sW;
+      const lfB = sB / sW;
+      const dR = lfR - harm.r[hi];
+      const dG = lfG - harm.g[hi];
+      const dB = lfB - harm.b[hi];
+      const dMag = Math.max(Math.abs(0.299 * dR + 0.587 * dG + 0.114 * dB), Math.max(Math.abs(dR), Math.abs(dG), Math.abs(dB)) * 0.72);
+
+      const a = alphaMap[gi];
+      const edgeScale = Math.min(1, a / 0.22);
+      let corr = 0;
+      if (texGate > 0 && a > 0.005) {
+        if (deadZone <= 0) {
+          corr = texGate * edgeScale;
+        } else if (dMag > deadZone * 0.5) {
+          corr = texGate * edgeScale * Math.min(1.0, (dMag - deadZone * 0.15) / Math.max(1.2, dMag));
+        }
+      }
+
+      const aNorm = Math.min(1, a / maxA);
+      const globFactor = texGate > 0 ? texGate * aNorm : 0;
+
+      const subR = dR * corr + (1 - corr) * globBiasR * globFactor;
+      const subG = dG * corr + (1 - corr) * globBiasG * globFactor;
+      const subB = dB * corr + (1 - corr) * globBiasB * globFactor;
+
+      lfCacheR[hi] = lfR - subR;
+      lfCacheG[hi] = lfG - subG;
+      lfCacheB[hi] = lfB - subB;
+
+      if (a > 0.005) {
+        workR[gi] = snapR[hi] - subR;
+        workG[gi] = snapG[hi] - subG;
+        workB[gi] = snapB[hi] - subB;
+      }
+    }
+  }
+
+  // Step A3: Amplified Compression-Noise Suppression & Clean Exterior Grain Synthesis
+  // Measure clean exterior HF noise + collect real clean exterior texture residuals relative to 3x3 local mean
+  const extHfVals: number[] = [];
+  const extGrainR: number[] = [];
+  const extGrainG: number[] = [];
+  const extGrainB: number[] = [];
+
+  for (let py = 1; py < bh - 1; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    for (let px = 1; px < bw - 1; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      if (effMask[gi]) continue;
+      const nearMask =
+        (gx > 3 && effMask[gi - 4]) ||
+        (gx < winW - 4 && effMask[gi + 4]) ||
+        (gy > 3 && effMask[gi - 4 * winW]) ||
+        (gy < winH - 4 && effMask[gi + 4 * winW]);
+      if (!nearMask) continue;
+      const lC = 0.299 * workR[gi] + 0.587 * workG[gi] + 0.114 * workB[gi];
+      const lL = 0.299 * workR[gi - 1] + 0.587 * workG[gi - 1] + 0.114 * workB[gi - 1];
+      const lR = 0.299 * workR[gi + 1] + 0.587 * workG[gi + 1] + 0.114 * workB[gi + 1];
+      const lU = 0.299 * workR[gi - winW] + 0.587 * workG[gi - winW] + 0.114 * workB[gi - winW];
+      const lD = 0.299 * workR[gi + winW] + 0.587 * workG[gi + winW] + 0.114 * workB[gi + winW];
+      const hp = lC - 0.25 * (lL + lR + lU + lD);
+      extHfVals.push(Math.abs(hp));
+
+      // Keep clean inlier micro-grain samples (excluding sharp object/grid jumps > 10 levels)
+      const mR = 0.25 * (workR[gi - 1] + workR[gi + 1] + workR[gi - winW] + workR[gi + winW]);
+      const mG = 0.25 * (workG[gi - 1] + workG[gi + 1] + workG[gi - winW] + workG[gi + winW]);
+      const mB = 0.25 * (workB[gi - 1] + workB[gi + 1] + workB[gi - winW] + workB[gi + winW]);
+      if (Math.abs(hp) <= 10) {
+        extGrainR.push(workR[gi] - mR);
+        extGrainG.push(workG[gi] - mG);
+        extGrainB.push(workB[gi] - mB);
+      }
+    }
+  }
+
+  let ringHfStd = 1.6;
+  if (extHfVals.length > 8) {
+    const sExt = Float32Array.from(extHfVals).sort();
+    ringHfStd = Math.max(0.8, sExt[Math.floor(sExt.length * 0.68)] * 1.48);
+  }
+
+  let maskHfSq = 0, maskHfCnt = 0;
+  for (let py = 1; py < bh - 1; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    const hRow = py * bw;
+    for (let px = 1; px < bw - 1; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      if (!effMask[gi] || alphaMap[gi] <= 0.16) continue;
+      const hi = hRow + px;
+      const dL =
+        0.299 * (workR[gi] - lfCacheR[hi]) +
+        0.587 * (workG[gi] - lfCacheG[hi]) +
+        0.114 * (workB[gi] - lfCacheB[hi]);
+      maskHfSq += dL * dL;
+      maskHfCnt++;
+    }
+  }
+  const maskHfStd = maskHfCnt > 8 ? Math.sqrt(maskHfSq / maskHfCnt) : ringHfStd;
+  const excessNoiseFactor = maskHfStd / Math.max(0.9, ringHfStd);
+
+  // Measure alpha gradient so steep star contour pixels are seamlessly unified with natural surrounding grain
+  const grainLen = extGrainR.length;
+  const rng = createSeededRng(((winW * 73856093) ^ (winH * 19349663) ^ Math.round(lr * 83492791)) >>> 0);
+
+  if (texGate > 0 && excessNoiseFactor > 1.28) {
+    const targetRatio = Math.min(1, Math.max(0.06, (ringHfStd * 1.08) / maskHfStd));
+    const compSeverity = Math.min(1, (excessNoiseFactor - 1.25) / 1.15);
+
+    for (let py = 0; py < bh; py++) {
+      const gy = by0 + py;
+      const gRow = gy * winW;
+      const hRow = py * bw;
+      for (let px = 0; px < bw; px++) {
+        const gx = bx0 + px;
+        const gi = gRow + gx;
+        const a = alphaMap[gi];
+        if (!effMask[gi] || a <= 0.012) continue;
+
+        const hi = hRow + px;
+        const strength = Math.min(1, 0.25 + a * 0.95) * texGate;
+        const keep = 1 - strength * (1 - targetRatio);
+
+        const dampedR = lfCacheR[hi] + (workR[gi] - lfCacheR[hi]) * keep;
+        const dampedG = lfCacheG[hi] + (workG[gi] - lfCacheG[hi]) * keep;
+        const dampedB = lfCacheB[hi] + (workB[gi] - lfCacheB[hi]) * keep;
+
+        // Blend degraded high-alpha / noisy cores smoothly toward harm + sampled exterior micro-grain
+        // so both ±25 compression speckles AND faint residual silhouettes vanish completely
+        const synthW = texGate * compSeverity * Math.min(0.94, Math.max(0, (a - 0.16) / 0.44));
+        let gOffR = 0, gOffG = 0, gOffB = 0;
+        if (grainLen > 0) {
+          const gIdx = Math.floor(rng() * grainLen);
+          gOffR = extGrainR[gIdx];
+          gOffG = extGrainG[gIdx];
+          gOffB = extGrainB[gIdx];
+        }
+        const synthR = harm.r[hi] + gOffR;
+        const synthG = harm.g[hi] + gOffG;
+        const synthB = harm.b[hi] + gOffB;
+
+        workR[gi] = dampedR * (1 - synthW) + synthR * synthW;
+        workG[gi] = dampedG * (1 - synthW) + synthG * synthW;
+        workB[gi] = dampedB * (1 - synthW) + synthB * synthW;
+      }
+    }
+  }
+
+  // Step B: Contour Gradient & Rim Hairline Elimination
+  // Detects the actual steep star edge (|grad(alpha)|) as well as the outer alpha roll-off without touching crisp a=0 exterior/grid pixels
   const edgeStrength = new Float32Array(total);
   for (let y = 2; y < winH - 2; y++) {
     const row = y * winW;
     for (let x = 2; x < winW - 2; x++) {
       const idx = row + x;
       const a = alphaMap[idx];
-      if (a > 0.015) {
-        let minDist = 99;
-        for (let oy = -2; oy <= 2; oy++) {
-          for (let ox = -2; ox <= 2; ox++) {
-            if (ox === 0 && oy === 0) continue;
-            if (alphaMap[idx + oy * winW + ox] <= 0.03) {
-              const d = Math.hypot(ox, oy);
-              if (d < minDist) minDist = d;
-            }
+      if (!effMask[idx] || a <= 0.012) continue;
+
+      const gradA = Math.hypot(
+        alphaMap[idx + 1] - alphaMap[idx - 1],
+        alphaMap[idx + winW] - alphaMap[idx - winW]
+      ) * 0.5;
+
+      let minDist = 99;
+      for (let oy = -2; oy <= 2; oy++) {
+        for (let ox = -2; ox <= 2; ox++) {
+          if (ox === 0 && oy === 0) continue;
+          if (alphaMap[idx + oy * winW + ox] <= 0.02) {
+            const d = Math.hypot(ox, oy);
+            if (d < minDist) minDist = d;
           }
         }
-        if (minDist <= 1.45) {
-          edgeStrength[idx] = 0.86;
-        } else if (minDist <= 2.3) {
-          edgeStrength[idx] = 0.52;
-        }
-      } else {
-        let maxNb = 0;
-        for (let oy = -1; oy <= 1; oy++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            if (ox === 0 && oy === 0) continue;
-            const na = alphaMap[idx + oy * winW + ox];
-            if (na > maxNb) maxNb = na;
+      }
+
+      if (gradA > 0.08 || minDist <= 1.45) {
+        edgeStrength[idx] = 0.85;
+      } else if (gradA > 0.035 || minDist <= 2.25) {
+        edgeStrength[idx] = 0.55;
+      }
+    }
+  }
+
+  // Suppress hairline contour seams directly against harmonic continuation + exterior grain on smooth/moderate scenes
+  if (texGate > 0.25) {
+    for (let py = 0; py < bh; py++) {
+      const gy = by0 + py;
+      const gRow = gy * winW;
+      const hRow = py * bw;
+      for (let px = 0; px < bw; px++) {
+        const gx = bx0 + px;
+        const gi = gRow + gx;
+        const ew = edgeStrength[gi];
+        if (ew <= 0) continue;
+        const hi = hRow + px;
+        const diffL = Math.abs(
+          0.299 * (workR[gi] - harm.r[hi]) +
+          0.587 * (workG[gi] - harm.g[hi]) +
+          0.114 * (workB[gi] - harm.b[hi])
+        );
+        // Only suppress faint hairline edge offsets (<= 14 levels) or noisy compression edges; preserve strong grid/object edges (> 14 on clean images)
+        if (diffL <= 14 || excessNoiseFactor > 1.28) {
+          let gOffR = 0, gOffG = 0, gOffB = 0;
+          if (grainLen > 0) {
+            const gIdx = Math.floor(rng() * grainLen);
+            gOffR = extGrainR[gIdx] * 0.75;
+            gOffG = extGrainG[gIdx] * 0.75;
+            gOffB = extGrainB[gIdx] * 0.75;
           }
-        }
-        if (maxNb > 0.05) {
-          edgeStrength[idx] = 0.58;
+          const blend = ew * texGate * (excessNoiseFactor > 1.28 ? 0.92 : 0.85);
+          workR[gi] = workR[gi] * (1 - blend) + (harm.r[hi] + gOffR) * blend;
+          workG[gi] = workG[gi] * (1 - blend) + (harm.g[hi] + gOffG) * blend;
+          workB[gi] = workB[gi] * (1 - blend) + (harm.b[hi] + gOffB) * blend;
         }
       }
     }
   }
 
-  // Step B: Edge-Band Micro-Inpainting Pass pulling from clean exterior and crisp interior
-  // while keeping solid interior texture untouched.
-  const passBuf = new Uint8ClampedArray(out);
-  const passes = 4;
-
-  for (let pass = 0; pass < passes; pass++) {
-    const src = pass % 2 === 0 ? out : passBuf;
-    const dst = pass % 2 === 0 ? passBuf : out;
-
-    for (let y = 1; y < winH - 1; y++) {
-      const row = y * winW;
-      for (let x = 1; x < winW - 1; x++) {
-        const idx = row + x;
-        const ew = edgeStrength[idx];
-        if (ew <= 0) continue;
-
-        const p4 = idx * 4;
-        let sumR = 0;
-        let sumG = 0;
-        let sumB = 0;
-        let sumW = 0;
-
-        for (let oy = -1; oy <= 1; oy++) {
-          for (let ox = -1; ox <= 1; ox++) {
-            if (ox === 0 && oy === 0) continue;
-            const ni = idx + oy * winW + ox;
-            const n4 = ni * 4;
-            const na = alphaMap[ni];
-            const nEdge = edgeStrength[ni];
-
-            const cleanPrior = na <= 0.015 && nEdge === 0 ? 3.8 : (na > 0.015 && nEdge === 0 ? 2.2 : 0.7);
-            const spatialW = (ox === 0 || oy === 0) ? 1.0 : 0.707;
-            const w = cleanPrior * spatialW;
-
-            sumR += src[n4] * w;
-            sumG += src[n4 + 1] * w;
-            sumB += src[n4 + 2] * w;
-            sumW += w;
+  // Closed-Loop White-Rim & Dark-Tip Guard inside effMask near active sparkle pixels:
+  // Eliminates ANY remaining bright white border OR H.264 dark ringing / undershoot tips
+  const nearActiveAlpha = new Uint8Array(total);
+  for (let y = 0; y < winH; y++) {
+    const row = y * winW;
+    for (let x = 0; x < winW; x++) {
+      const idx = row + x;
+      if (alphaMap[idx] <= 0.035) continue;
+      const yMin = Math.max(0, y - 4), yMax = Math.min(winH - 1, y + 4);
+      const xMin = Math.max(0, x - 4), xMax = Math.min(winW - 1, x + 4);
+      for (let ny = yMin; ny <= yMax; ny++) {
+        const nRow = ny * winW;
+        for (let nx = xMin; nx <= xMax; nx++) {
+          if ((nx - x) * (nx - x) + (ny - y) * (ny - y) <= 18) {
+            nearActiveAlpha[nRow + nx] = 1;
           }
         }
+      }
+    }
+  }
 
-        if (sumW > 0) {
-          const avgR = sumR / sumW;
-          const avgG = sumG / sumW;
-          const avgB = sumB / sumW;
-          dst[p4] = clampByte(Math.round(src[p4] * (1 - ew) + avgR * ew));
-          dst[p4 + 1] = clampByte(Math.round(src[p4 + 1] * (1 - ew) + avgG * ew));
-          dst[p4 + 2] = clampByte(Math.round(src[p4 + 2] * (1 - ew) + avgB * ew));
+  const modifiedMask = new Uint8Array(total);
+  const posGuard = Math.max(11, ringHfStd * 3.4, ringCurv * 2.5);
+  const negGuard = Math.max(6.5, ringHfStd * 2.4, ringCurv * 2.0);
+  const darkRingGuard = Math.max(5.5, ringHfStd * 2.2, ringCurv * 2.0);
+
+  for (let py = 0; py < bh; py++) {
+    const gy = by0 + py;
+    const gRow = gy * winW;
+    const hRow = py * bw;
+    for (let px = 0; px < bw; px++) {
+      const gx = bx0 + px;
+      const gi = gRow + gx;
+      if (!effMask[gi]) continue;
+      const a = alphaMap[gi];
+      if (a <= 0.005 && !nearActiveAlpha[gi]) continue;
+
+      const hi = hRow + px;
+      const hL = harm.l[hi];
+      const p4 = gi * 4;
+      const origL = 0.299 * origData[p4] + 0.587 * origData[p4 + 1] + 0.114 * origData[p4 + 2];
+      const workL = 0.299 * workR[gi] + 0.587 * workG[gi] + 0.114 * workB[gi];
+
+      const resSigned = isLightLogo ? workL - hL : hL - workL;
+      const origResSigned = isLightLogo ? origL - hL : hL - origL;
+
+      let pull = 0;
+      const activeNegGuard = edgeStrength[gi] > 0 && texGate > 0.5 ? Math.min(negGuard, 4.0) : negGuard;
+      if (texGate > 0.25 && resSigned > posGuard && origResSigned > 7) {
+        // Residual unremoved bright border/rim on non-oscillating backgrounds
+        const excessFrac = (resSigned - posGuard * 0.4) / Math.max(8, resSigned);
+        pull = texGate * Math.min(0.97, Math.max(0.55, excessFrac));
+      } else if (texGate > 0.25 && a > 0.005 && resSigned < -activeNegGuard) {
+        // Reverse-alpha dark overshoot
+        pull = texGate * Math.min(0.96, (-resSigned - activeNegGuard * 0.45) / Math.max(6, -resSigned));
+      } else if (a <= 0.005 && nearActiveAlpha[gi] && texGate > 0.3 && resSigned < -darkRingGuard) {
+        // H.264 dark ringing trench outside bright contour
+        pull = Math.min(0.94, texGate * (-resSigned - darkRingGuard * 0.4) / Math.max(6, -resSigned));
+      }
+
+      if (pull > 0.01) {
+        let gOffR = 0, gOffG = 0, gOffB = 0;
+        if (grainLen > 0) {
+          const gIdx = Math.floor(rng() * grainLen);
+          gOffR = extGrainR[gIdx];
+          gOffG = extGrainG[gIdx];
+          gOffB = extGrainB[gIdx];
+        }
+        workR[gi] = workR[gi] * (1 - pull) + (harm.r[hi] + gOffR) * pull;
+        workG[gi] = workG[gi] * (1 - pull) + (harm.g[hi] + gOffG) * pull;
+        workB[gi] = workB[gi] * (1 - pull) + (harm.b[hi] + gOffB) * pull;
+        modifiedMask[gi] = 1;
+      }
+    }
+  }
+
+  // Write final unclamped floats to Uint8ClampedArray once
+  for (let py = 0; py < bh; py++) {
+    const gRow = (by0 + py) * winW;
+    for (let px = 0; px < bw; px++) {
+      const gi = gRow + (bx0 + px);
+      if (alphaMap[gi] <= 0.005 && !modifiedMask[gi]) continue;
+      const p4 = gi * 4;
+      out[p4] = clampByte(Math.round(workR[gi]));
+      out[p4 + 1] = clampByte(Math.round(workG[gi]));
+      out[p4 + 2] = clampByte(Math.round(workB[gi]));
+      out[p4 + 3] = origData[p4 + 3];
+    }
+  }
+
+  // Light 2-pass contour feathering strictly for active alpha contour pixels on compressed frames
+  if (texGate > 0.25 && excessNoiseFactor > 1.28) {
+    const passBuf = new Uint8ClampedArray(out);
+    for (let pass = 0; pass < 2; pass++) {
+      const src = pass % 2 === 0 ? out : passBuf;
+      const dst = pass % 2 === 0 ? passBuf : out;
+      for (let y = 1; y < winH - 1; y++) {
+        const row = y * winW;
+        for (let x = 1; x < winW - 1; x++) {
+          const idx = row + x;
+          const ew = edgeStrength[idx] * 0.45;
+          if (ew <= 0) continue;
+          const p4 = idx * 4;
+          let sumR = 0, sumG = 0, sumB = 0, sumW = 0;
+          for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+              if (ox === 0 && oy === 0) continue;
+              const ni = idx + oy * winW + ox;
+              const n4 = ni * 4;
+              const spatialW = (ox === 0 || oy === 0) ? 1.0 : 0.707;
+              const cleanPrior = alphaMap[ni] <= 0.02 ? 2.5 : (edgeStrength[ni] === 0 ? 1.6 : 0.8);
+              const w = cleanPrior * spatialW;
+              sumR += src[n4] * w;
+              sumG += src[n4 + 1] * w;
+              sumB += src[n4 + 2] * w;
+              sumW += w;
+            }
+          }
+          if (sumW > 0) {
+            dst[p4] = clampByte(Math.round(src[p4] * (1 - ew) + (sumR / sumW) * ew));
+            dst[p4 + 1] = clampByte(Math.round(src[p4 + 1] * (1 - ew) + (sumG / sumW) * ew));
+            dst[p4 + 2] = clampByte(Math.round(src[p4 + 2] * (1 - ew) + (sumB / sumW) * ew));
+          }
         }
       }
     }
@@ -1944,7 +2834,7 @@ export function removeImageWatermark(
     usedFallback = false;
     methodUsed = 'No watermark';
   } else if (quality === 'reverse-alpha') {
-    patchOut = reverseAlphaAndMicroInpaint(patchOrig, winW, winH, alphaMap, logoColor);
+    patchOut = reverseAlphaAndMicroInpaint(patchOrig, winW, winH, alphaMap, logoColor, binaryMask);
     methodUsed = 'Reverse alpha + Micro-inpaint';
   } else if (quality === 'fast') {
     patchOut = diffusionFallbackInpaint(patchOrig, winW, winH, binaryMask, seed);
