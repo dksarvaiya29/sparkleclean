@@ -1,291 +1,298 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+import {
+  buildSparkleAlphaAndMask,
+  computeRegion,
+  DEFAULT_WM,
+  detectWatermarkRegion,
+  dilateMask,
+  formatAspectRatio,
+  generateSparkleTemplate,
+  removeImageWatermark
+} from './engine/sparkleTemplate.ts';
+import {
+  applyFrameReverseAlpha,
+  calibrateSparkleFromKeyframes,
+  getCleanVideoFilename,
+  temporalStabilizeMaskPatch
+} from './engine/videoProcessor.ts';
+import { buildZipBytes } from './engine/zip.ts';
 
-interface WmConfig {
-  cx: number;
-  cy: number;
-  size: number;
+function createSyntheticImageWithSparkle(
+  W: number,
+  H: number,
+  opts: {
+    boxSize?: number;
+    margin?: number;
+    opacity?: number;
+    includeWatermark?: boolean;
+    phaseShift?: number;
+  } = {}
+): { data: Uint8ClampedArray; truth: Uint8ClampedArray; cx: number; cy: number; boxSize: number } {
+  const boxSize = opts.boxSize ?? 48;
+  const margin = opts.margin ?? 32;
+  const opacity = opts.opacity ?? 0.78;
+  const includeWatermark = opts.includeWatermark ?? true;
+  const phase = opts.phaseShift ?? 0;
+
+  const data = new Uint8ClampedArray(W * H * 4);
+  const truth = new Uint8ClampedArray(W * H * 4);
+  const cx = W - margin - boxSize * 0.5;
+  const cy = H - margin - boxSize * 0.5;
+
+  const tpl = generateSparkleTemplate(boxSize, 0.56);
+  const x0 = Math.round(cx - boxSize * 0.5);
+  const y0 = Math.round(cy - boxSize * 0.5);
+
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    for (let x = 0; x < W; x++) {
+      const p4 = (row + x) * 4;
+      // Rich multi-frequency woven background texture + smooth color gradient
+      const pat = Math.round(Math.sin((x + phase) * 0.35) * 16 + Math.cos((y - phase) * 0.35) * 16);
+      const r = Math.max(12, Math.min(220, 68 + pat + Math.round((x / W) * 32)));
+      const g = Math.max(12, Math.min(220, 86 + pat + Math.round((y / H) * 28)));
+      const b = Math.max(12, Math.min(220, 118 + pat));
+
+      truth[p4] = r;
+      truth[p4 + 1] = g;
+      truth[p4 + 2] = b;
+      truth[p4 + 3] = 248;
+
+      let a = 0;
+      if (includeWatermark) {
+        const tx = x - x0;
+        const ty = y - y0;
+        if (tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize) {
+          a = tpl[ty * boxSize + tx] * opacity;
+        }
+      }
+
+      data[p4] = Math.round(r * (1 - a) + 255 * a);
+      data[p4 + 1] = Math.round(g * (1 - a) + 255 * a);
+      data[p4 + 2] = Math.round(b * (1 - a) + 255 * a);
+      data[p4 + 3] = 248;
+    }
+  }
+
+  return { data, truth, cx, cy, boxSize };
 }
 
-interface Region {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  centerX: number;
-  centerY: number;
-  starRadius: number;
-  radius: number;
-  winX: number;
-  winY: number;
-  winW: number;
-  winH: number;
-}
+test('formatAspectRatio detects all standard and custom ratios', () => {
+  assert.equal(formatAspectRatio(1080, 1920), '9:16');
+  assert.equal(formatAspectRatio(1920, 1080), '16:9');
+  assert.equal(formatAspectRatio(1024, 1024), '1:1');
+  assert.equal(formatAspectRatio(1080, 1350), '4:5');
+  assert.equal(formatAspectRatio(1200, 1600), '3:4');
+  assert.equal(formatAspectRatio(1600, 1200), '4:3');
+  assert.equal(formatAspectRatio(2560, 1080), '21:9');
+});
 
-interface RemovalResult {
-  outputData: Uint8ClampedArray;
-  mask: Uint8Array;
-  usedFallback: boolean;
-  maskPixels: number;
-}
+test('detectWatermarkRegion locates sparkles across 9:16, 16:9, 1:1, 4:5, and 4K resolutions', () => {
+  const cases = [
+    { W: 1080, H: 1920, boxSize: 48, margin: 32, label: '9:16 1080p 48@32' },
+    { W: 1920, H: 1080, boxSize: 44, margin: 64, label: '16:9 1080p 44@64' },
+    { W: 1024, H: 1024, boxSize: 96, margin: 82, label: '1:1 1K 96@82' },
+    { W: 1080, H: 1350, boxSize: 42, margin: 32, label: '4:5 42@32' },
+    { W: 3840, H: 2160, boxSize: 96, margin: 96, label: '4K 16:9 96@96' }
+  ];
 
-interface CoreExports {
-  DEFAULT_WM: WmConfig;
-  REGION_PADDING: number;
-  SOURCE_SCALE: number;
-  computeRegion: (width: number, height: number, wm?: WmConfig) => Region;
-  buildMask: (
-    data: Uint8ClampedArray,
-    winW: number,
-    winH: number,
-    region: Region,
-    maskGrow?: number
-  ) => Uint8Array;
-  dilateMask: (mask: Uint8Array, width: number, height: number, radiusPx: number) => Uint8Array;
-  criminisiInpaint: (
-    srcData: Uint8ClampedArray,
-    winW: number,
-    winH: number,
-    binaryMask: Uint8Array,
-    seed?: number
-  ) => { filledData: Uint8ClampedArray; maskCount: number; steps: number };
-  blendRegion: (
-    origData: Uint8ClampedArray,
-    filledData: Uint8ClampedArray,
-    winW: number,
-    winH: number,
-    binaryMask: Uint8Array,
-    seed?: number
-  ) => Uint8ClampedArray;
-  removeWatermarkCore: (
-    regionData: Uint8ClampedArray,
-    winW: number,
-    winH: number,
-    W: number,
-    H: number,
-    params: { wm?: WmConfig; region?: Region; maskGrow?: number; quality?: 'patch' | 'fast' }
-  ) => RemovalResult;
-  buildZipBytes: (entries: Array<{ name: string; data: Uint8Array }>) => Uint8Array;
-  getCleanFilename: (name: string) => string;
-}
-
-function loadCoreFromIndexHtml(): CoreExports {
-  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
-  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-  assert.ok(scriptMatch, 'Expected inline <script> block in index.html');
-  const script = scriptMatch[1];
-
-  const engineStart = script.indexOf('const DEFAULT_WM');
-  const engineEnd = script.indexOf('// Inline Blob Web Worker Runner');
-  assert.ok(engineStart !== -1 && engineEnd !== -1, 'Could not locate pure engine block');
-
-  const zipStart = script.indexOf('const CRC32_TABLE');
-  const zipEnd = script.indexOf('// Application State & DOM References');
-  assert.ok(zipStart !== -1 && zipEnd !== -1, 'Could not locate ZIP builder block');
-
-  const fnMatch = script.match(/function getCleanFilename[\s\S]*?\n\s*\}/);
-  assert.ok(fnMatch, 'Could not locate getCleanFilename');
-
-  const wrapped = `
-    ${script.slice(engineStart, engineEnd)}
-    ${script.slice(zipStart, zipEnd)}
-    ${fnMatch[0]}
-    ({
-      DEFAULT_WM,
-      REGION_PADDING,
-      SOURCE_SCALE,
-      computeRegion,
-      buildMask,
-      dilateMask,
-      criminisiInpaint,
-      blendRegion,
-      removeWatermarkCore,
-      buildZipBytes,
-      getCleanFilename
+  for (const c of cases) {
+    const { data, cx, cy, boxSize } = createSyntheticImageWithSparkle(c.W, c.H, {
+      boxSize: c.boxSize,
+      margin: c.margin
     });
-  `;
+    const det = detectWatermarkRegion(data, c.W, c.H);
+    assert.equal(det.detected, true, `Expected watermark detected for ${c.label}`);
+    assert.ok(
+      Math.hypot(det.centerX - cx, det.centerY - cy) <= 10,
+      `${c.label}: expected center near (${cx}, ${cy}), got (${det.centerX.toFixed(1)}, ${det.centerY.toFixed(1)})`
+    );
+    assert.ok(
+      Math.abs(det.starSize - boxSize) <= boxSize * 0.3,
+      `${c.label}: expected size near ${boxSize}, got ${det.starSize}`
+    );
+  }
+});
 
-  return vm.runInNewContext(wrapped, {
-    Math,
-    Object,
-    Int8Array,
-    Int16Array,
-    Int32Array,
-    Uint8Array,
-    Uint8ClampedArray,
-    Uint32Array,
-    Float32Array,
-    DataView,
-    TextEncoder
-  }) as CoreExports;
-}
+test('clean image without watermark returns detected=false and pixel-identical output', () => {
+  const { data } = createSyntheticImageWithSparkle(1080, 1920, { includeWatermark: false });
+  const res = removeImageWatermark(data, 1080, 1920, { autoDetect: true });
 
-const core = loadCoreFromIndexHtml();
+  assert.equal(res.region.detected, false, 'Clean image must not trigger false positive detection');
+  assert.equal(res.methodUsed, 'No watermark');
+  assert.equal(res.maskPixels, 0);
+  assert.deepEqual(Array.from(res.outputData), Array.from(data), 'Untouched image must be byte-identical');
+});
 
-function makeTexturedRegion(W: number, H: number, wm = core.DEFAULT_WM) {
-  const region = core.computeRegion(W, H, wm);
-  const { winW, winH } = region;
-  const data = new Uint8ClampedArray(winW * winH * 4);
-  const truth = new Uint8ClampedArray(winW * winH * 4);
-  const localCx = region.centerX - region.winX;
-  const localCy = region.centerY - region.winY;
-  const rStar = region.starRadius;
+test('Reverse Alpha + Micro-Inpaint removes sparkle while preserving underlying texture & alpha', () => {
+  const { data, truth } = createSyntheticImageWithSparkle(1080, 1920, {
+    boxSize: 48,
+    margin: 32,
+    opacity: 0.78
+  });
 
+  const t0 = performance.now();
+  const res = removeImageWatermark(data, 1080, 1920, {
+    quality: 'reverse-alpha',
+    maskGrow: 3
+  });
+  const elapsed = performance.now() - t0;
+
+  assert.equal(res.region.detected, true);
+  assert.ok(res.maskPixels > 200, `Expected mask pixels > 200, got ${res.maskPixels}`);
+  assert.ok(elapsed < 1000, `1080x1920 reverse alpha removal took ${elapsed.toFixed(1)}ms`);
+
+  // Verify center bright white watermark was removed and matches underlying ground truth closely
+  const cx = Math.round(res.region.centerX);
+  const cy = Math.round(res.region.centerY);
+  const centerIdx = (cy * 1080 + cx) * 4;
+  assert.ok(
+    Math.abs(res.outputData[centerIdx] - truth[centerIdx]) < 24,
+    `Center red channel should restore close to truth (${res.outputData[centerIdx]} vs ${truth[centerIdx]})`
+  );
+  assert.equal(res.outputData[centerIdx + 3], 248, 'Original alpha must be preserved');
+
+  // Verify pixels outside the region window are 100% untouched
+  assert.equal(res.outputData[0], data[0]);
+  assert.equal(res.outputData[400], data[400]);
+
+  // Verify texture standard deviation inside restored mask preserves texture energy
+  const { winX, winY, winW, winH } = res.region;
+  let sumOut = 0, sumTruth = 0, cnt = 0;
   for (let py = 0; py < winH; py++) {
     for (let px = 0; px < winW; px++) {
-      const idx = (py * winW + px) * 4;
-      // Repeating crisp woven texture with gentle gradient
-      const gx = region.winX + px;
-      const gy = region.winY + py;
-      const pattern = Math.round(Math.sin(gx * 0.55) * 14 + Math.cos(gy * 0.55) * 14);
-      const r = Math.max(0, Math.min(255, 76 + pattern + Math.round((px / winW) * 18)));
-      const g = Math.max(0, Math.min(255, 92 + pattern + Math.round((py / winH) * 16)));
-      const b = Math.max(0, Math.min(255, 114 + pattern));
-      truth[idx] = r;
-      truth[idx + 1] = g;
-      truth[idx + 2] = b;
-      truth[idx + 3] = 245;
+      if (!res.mask[py * winW + px]) continue;
+      const fullIdx = ((winY + py) * 1080 + (winX + px)) * 4;
+      sumOut += res.outputData[fullIdx];
+      sumTruth += truth[fullIdx];
+      cnt++;
+    }
+  }
+  const mOut = sumOut / cnt;
+  const mTruth = sumTruth / cnt;
+  let vOut = 0, vTruth = 0;
+  for (let py = 0; py < winH; py++) {
+    for (let px = 0; px < winW; px++) {
+      if (!res.mask[py * winW + px]) continue;
+      const fullIdx = ((winY + py) * 1080 + (winX + px)) * 4;
+      vOut += (res.outputData[fullIdx] - mOut) ** 2;
+      vTruth += (truth[fullIdx] - mTruth) ** 2;
+    }
+  }
+  const stdOut = Math.sqrt(vOut / cnt);
+  const stdTruth = Math.sqrt(vTruth / cnt);
+  assert.ok(
+    stdOut >= stdTruth * 0.65,
+    `Expected restored area to preserve texture variance (${stdOut.toFixed(2)} vs ${stdTruth.toFixed(2)})`
+  );
+});
 
-      // Stamp bright semi-transparent 4-point Gemini sparkle at center
-      const u = Math.abs(px - localCx) / rStar;
-      const v = Math.abs(py - localCy) / rStar;
-      const inStar = u <= 1 && v <= 1 && Math.pow(u, 0.58) + Math.pow(v, 0.58) <= 0.96;
-      if (inStar) {
-        data[idx] = Math.min(255, Math.round(r * 0.25 + 255 * 0.75));
-        data[idx + 1] = Math.min(255, Math.round(g * 0.25 + 255 * 0.75));
-        data[idx + 2] = Math.min(255, Math.round(b * 0.25 + 255 * 0.75));
-        data[idx + 3] = 245;
-      } else {
-        data[idx] = r;
-        data[idx + 1] = g;
-        data[idx + 2] = b;
-        data[idx + 3] = 245;
+test('Manual brush override & Texture patch mode remove arbitrary marks deterministically', () => {
+  const W = 720, H = 720;
+  const { data } = createSyntheticImageWithSparkle(W, H, { includeWatermark: false });
+  // Paint an arbitrary bright mark at (220, 220) + matching manualBrushMask
+  const brushMask = new Uint8Array(W * H);
+  for (let y = 210; y <= 230; y++) {
+    for (let x = 210; x <= 230; x++) {
+      if (Math.hypot(x - 220, y - 220) <= 10) {
+        brushMask[y * W + x] = 1;
+        const p4 = (y * W + x) * 4;
+        data[p4] = 250;
+        data[p4 + 1] = 250;
+        data[p4 + 2] = 250;
       }
     }
   }
 
-  return { region, data, truth };
-}
+  const r1 = removeImageWatermark(data, W, H, { manualBrushMask: brushMask, maskGrow: 2 });
+  const r2 = removeImageWatermark(data, W, H, { manualBrushMask: brushMask, maskGrow: 2 });
+  assert.deepEqual(Array.from(r1.outputData), Array.from(r2.outputData), 'Brush removal must be deterministic');
 
-test('DEFAULT_WM and computeRegion produce padded search region and ~3x source window', () => {
-  assert.deepEqual({ ...core.DEFAULT_WM }, { cx: 0.834, cy: 0.831, size: 0.085 });
-  assert.equal(core.REGION_PADDING, 0.25);
-
-  const r1024 = core.computeRegion(1024, 1024);
-  assert.ok(r1024.w >= 107 && r1024.w <= 111, `Expected ~25% padded square, got ${r1024.w}`);
-  assert.ok(r1024.winW >= r1024.w * 2.5, `Source window should be ~3x search box, got ${r1024.winW} vs ${r1024.w}`);
-  assert.ok(r1024.winX >= 0 && r1024.winY >= 0);
-  assert.ok(r1024.winX + r1024.winW <= 1024 && r1024.winY + r1024.winH <= 1024);
+  const c4 = (220 * W + 220) * 4;
+  assert.ok(r1.outputData[c4] < 160, `Arbitrary mark at (220,220) should be removed, got R=${r1.outputData[c4]}`);
 });
 
-test('buildMask creates a tight star mask (not full square) and dilateMask grows it', () => {
-  const { region, data } = makeTexturedRegion(1024, 1024);
-  const mask0 = core.buildMask(data, region.winW, region.winH, region, 0);
-  const mask3 = core.buildMask(data, region.winW, region.winH, region, 3);
-
-  let count0 = 0;
-  let count3 = 0;
-  for (let i = 0; i < mask0.length; i++) {
-    count0 += mask0[i];
-    count3 += mask3[i];
+test('DEFAULT_WM, buildSparkleAlphaAndMask, and dilateMask behave consistently', () => {
+  assert.deepEqual({ ...DEFAULT_WM }, { cx: 0.834, cy: 0.831, size: 0.085 });
+  const reg = computeRegion(1024, 1024);
+  const { data } = createSyntheticImageWithSparkle(1024, 1024, { boxSize: 88, margin: 82 });
+  const patch = new Uint8ClampedArray(reg.winW * reg.winH * 4);
+  for (let py = 0; py < reg.winH; py++) {
+    const src = ((reg.winY + py) * 1024 + reg.winX) * 4;
+    patch.set(data.subarray(src, src + reg.winW * 4), py * reg.winW * 4);
   }
+  const res0 = buildSparkleAlphaAndMask(patch, reg.winW, reg.winH, reg, 0);
+  const res3 = buildSparkleAlphaAndMask(patch, reg.winW, reg.winH, reg, 3);
+  const c0 = res0.binaryMask.reduce((s, v) => s + v, 0);
+  const c3 = res3.binaryMask.reduce((s, v) => s + v, 0);
+  assert.ok(c0 > 300);
+  assert.ok(c3 > c0);
 
-  const fullSearchArea = region.w * region.h;
-  assert.ok(count0 > 400, `Expected detected star mask, got ${count0} px`);
-  assert.ok(count0 < fullSearchArea * 0.55, `Mask should not fill whole square (${count0} vs ${fullSearchArea})`);
-  assert.ok(count3 > count0, `Dilated mask (${count3}) must exceed un-dilated mask (${count0})`);
+  const tiny = new Uint8Array(25);
+  tiny[12] = 1;
+  const dilated = dilateMask(tiny, 5, 5, 1);
+  assert.equal(dilated.reduce((s, v) => s + v, 0), 5);
 });
 
-test('exemplar pipeline removes sparkle, preserves texture grain, keeps alpha, and is deterministic', () => {
-  const { region, data, truth } = makeTexturedRegion(1024, 1024);
-
-  const run1 = core.removeWatermarkCore(data, region.winW, region.winH, 1024, 1024, {
-    region,
-    maskGrow: 3,
-    quality: 'patch'
-  });
-  const run2 = core.removeWatermarkCore(data, region.winW, region.winH, 1024, 1024, {
-    region,
-    maskGrow: 3,
-    quality: 'patch'
-  });
-
-  assert.equal(run1.usedFallback, false, 'High-quality exemplar mode should succeed without fallback');
-  assert.ok(run1.maskPixels > 0);
-  assert.deepEqual(Array.from(run1.outputData), Array.from(run2.outputData), 'Output must be deterministic');
-
-  // Verify bright white sparkle at center is removed and alpha preserved
-  const cx = Math.round(region.centerX - region.winX);
-  const cy = Math.round(region.centerY - region.winY);
-  const c4 = (cy * region.winW + cx) * 4;
-  assert.ok(run1.outputData[c4] < 160, `Center should no longer be bright white sparkle, got R=${run1.outputData[c4]}`);
-  assert.equal(run1.outputData[c4 + 3], 245, 'Original alpha must be preserved');
-
-  // Verify texture energy (high-frequency variance) inside filled mask is preserved (not blurred flat)
-  let filledMean = 0;
-  let truthMean = 0;
-  let count = 0;
-  for (let i = 0; i < run1.mask.length; i++) {
-    if (!run1.mask[i]) continue;
-    filledMean += run1.outputData[i * 4];
-    truthMean += truth[i * 4];
-    count++;
+test('Multi-frame video calibration & 3-frame temporal stabilization restore sparkle across moving frames', () => {
+  const W = 540, H = 960; // 9:16 vertical video frame
+  const keyframes: Uint8ClampedArray[] = [];
+  for (let f = 0; f < 12; f++) {
+    const frame = createSyntheticImageWithSparkle(W, H, {
+      boxSize: 48,
+      margin: 32,
+      opacity: 0.78,
+      phaseShift: f * 7
+    });
+    keyframes.push(frame.data);
   }
-  filledMean /= count;
-  truthMean /= count;
 
-  let filledVar = 0;
-  let truthVar = 0;
-  for (let i = 0; i < run1.mask.length; i++) {
-    if (!run1.mask[i]) continue;
-    filledVar += (run1.outputData[i * 4] - filledMean) ** 2;
-    truthVar += (truth[i * 4] - truthMean) ** 2;
-  }
-  const filledStd = Math.sqrt(filledVar / count);
-  const truthStd = Math.sqrt(truthVar / count);
-
+  const { calibration } = calibrateSparkleFromKeyframes(keyframes, W, H);
+  assert.equal(calibration.region.detected, true, 'Static corner sparkle must calibrate across moving frames');
   assert.ok(
-    filledStd >= truthStd * 0.65,
-    `Exemplar fill must preserve surface texture (filledStd=${filledStd.toFixed(2)} vs truthStd=${truthStd.toFixed(2)})`
+    Math.hypot(calibration.region.centerX - (W - 32 - 24), calibration.region.centerY - (H - 32 - 24)) <= 10,
+    'Calibrated center must match 48x48 @ 32px corner margin'
   );
-  assert.ok(
-    Math.abs(filledMean - truthMean) < 12,
-    `Filled mean color should closely match background (${filledMean.toFixed(1)} vs ${truthMean.toFixed(1)})`
-  );
+
+  // Restore 3 consecutive patches & run temporal stabilization
+  const { winX, winY, winW, winH } = calibration.region;
+  const extractPatch = (full: Uint8ClampedArray) => {
+    const p = new Uint8ClampedArray(winW * winH * 4);
+    for (let py = 0; py < winH; py++) {
+      const s = ((winY + py) * W + winX) * 4;
+      p.set(full.subarray(s, s + winW * 4), py * winW * 4);
+    }
+    return p;
+  };
+
+  const pPrev = applyFrameReverseAlpha(extractPatch(keyframes[0]), winW, winH, calibration.alphaMap, calibration.logoColor);
+  const pCurr = applyFrameReverseAlpha(extractPatch(keyframes[1]), winW, winH, calibration.alphaMap, calibration.logoColor);
+  const pNext = applyFrameReverseAlpha(extractPatch(keyframes[2]), winW, winH, calibration.alphaMap, calibration.logoColor);
+
+  // Inject +10 codec shimmer at a single masked pixel in curr and confirm temporal stabilization damps it
+  const maskedIdx = calibration.binaryMask.findIndex((v) => v === 1);
+  assert.ok(maskedIdx >= 0);
+  const noisyCurr = new Uint8ClampedArray(pCurr);
+  noisyCurr[maskedIdx * 4] = Math.min(255, pCurr[maskedIdx * 4] + 10);
+
+  const stab = temporalStabilizeMaskPatch(pPrev, noisyCurr, pNext, winW, winH, calibration.binaryMask, calibration.alphaMap);
+  assert.ok(stab[maskedIdx * 4] <= noisyCurr[maskedIdx * 4], 'Temporal stabilization should damp isolated shimmer');
+  assert.equal(getCleanVideoFilename('clip.9x16.mov'), 'clip.9x16_clean.mp4');
 });
 
-test('2048x2048 exemplar removal finishes under 1.5 seconds', () => {
-  const { region, data } = makeTexturedRegion(2048, 2048);
-  const t0 = performance.now();
-  const res = core.removeWatermarkCore(data, region.winW, region.winH, 2048, 2048, {
-    region,
-    maskGrow: 3,
-    quality: 'patch'
-  });
-  const elapsed = performance.now() - t0;
-
-  assert.equal(res.usedFallback, false);
-  assert.ok(elapsed < 1500, `2048x2048 exemplar removal took ${elapsed.toFixed(1)}ms (budget < 1500ms)`);
-});
-
-test('buildZipBytes generates valid ZIP archive headers and filenames', () => {
-  const bytes = core.buildZipBytes([
+test('buildZipBytes generates valid ZIP archive headers', () => {
+  const bytes = buildZipBytes([
     { name: 'one_clean.png', data: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) },
     { name: 'two_clean.png', data: new Uint8Array([1, 2, 3, 4]) }
   ]);
-  // Local file header magic PK\x03\x04
   assert.equal(bytes[0], 0x50);
   assert.equal(bytes[1], 0x4b);
   assert.equal(bytes[2], 0x03);
   assert.equal(bytes[3], 0x04);
-  // End of Central Directory magic PK\x05\x06 at bytes.length - 22
   const eocdOff = bytes.length - 22;
   assert.equal(bytes[eocdOff], 0x50);
   assert.equal(bytes[eocdOff + 1], 0x4b);
   assert.equal(bytes[eocdOff + 2], 0x05);
   assert.equal(bytes[eocdOff + 3], 0x06);
-  assert.equal(core.getCleanFilename('photo.webp'), 'photo_clean.png');
 });
