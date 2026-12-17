@@ -1302,6 +1302,9 @@ function init(): void {
 
   dom.manualBrushBtn.addEventListener('click', () => {
     state.manualBrushMode = !state.manualBrushMode;
+    if (state.manualBrushMode && state.layout !== 'slider') {
+      state.layout = 'slider';
+    }
     syncImageWorkspace();
   });
 

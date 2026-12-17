@@ -634,4 +634,154 @@ test('Wide/beveled sparkle over blurry bokeh objects + H.264 dark ringing leaves
   assert.ok(vMinNeg > -18, `Video frame expected zero black tips (>-18), got ${vMinNeg.toFixed(1)}`);
 });
 
+test('Resized 1:1 (512x512) sparkle at DEFAULT_WM over sharp horizontal shelf edge detects cleanly and preserves crisp edge', () => {
+  const W = 512, H = 512;
+  const cx = DEFAULT_WM.cx * W;
+  const cy = DEFAULT_WM.cy * H;
+  const boxSize = Math.round(DEFAULT_WM.size * W); // 44px
+  const tpl = generateSparkleTemplate(boxSize, 0.54, 0.44);
+  const x0 = Math.round(cx - boxSize * 0.5);
+  const y0 = Math.round(cy - boxSize * 0.5);
+
+  const data = new Uint8ClampedArray(W * H * 4);
+  const truth = new Uint8ClampedArray(W * H * 4);
+
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p4 = (y * W + x) * 4;
+      const grain = ((x * 17 + y * 31) % 5) - 2;
+      let r = 132 + grain, g = 102 + grain, b = 74 + grain; // warm wood shelf top
+      if (y === Math.round(cy) - 4 || y === Math.round(cy) - 3) {
+        r = 148 + grain; g = 118 + grain; b = 88 + grain; // bright shelf bevel highlight
+      } else if (y > Math.round(cy) - 3 && y <= Math.round(cy) + 6) {
+        r = 104 + grain; g = 78 + grain; b = 56 + grain; // shelf front face
+      } else if (y > Math.round(cy) + 6) {
+        r = 28 + grain; g = 21 + grain; b = 15 + grain; // deep dark shadow under shelf
+      }
+      // Vertical divider frame at x >= 462
+      if (x >= 462) {
+        r = 96 + grain; g = 72 + grain; b = 52 + grain;
+      }
+
+      truth[p4] = r; truth[p4 + 1] = g; truth[p4 + 2] = b; truth[p4 + 3] = 255;
+
+      let a = 0;
+      const tx = x - x0;
+      const ty = y - y0;
+      if (tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize) {
+        a = tpl[ty * boxSize + tx] * 0.62;
+      }
+      data[p4] = Math.round(r * (1 - a) + 255 * a);
+      data[p4 + 1] = Math.round(g * (1 - a) + 255 * a);
+      data[p4 + 2] = Math.round(b * (1 - a) + 255 * a);
+      data[p4 + 3] = 255;
+    }
+  }
+
+  const res = removeImageWatermark(data, W, H, { quality: 'reverse-alpha', maskGrow: 3 });
+  assert.equal(res.region.detected, true, '1:1 512x512 DEFAULT_WM shelf-edge sparkle must be auto-detected');
+  assert.ok(
+    Math.hypot(res.region.centerX - cx, res.region.centerY - cy) <= 4.5,
+    `Expected center near (${cx.toFixed(1)}, ${cy.toFixed(1)}), got (${res.region.centerX.toFixed(1)}, ${res.region.centerY.toFixed(1)})`
+  );
+  assert.ok(
+    Math.abs(res.region.starSize - boxSize) <= 8,
+    `Expected boxSize near ${boxSize}, got ${res.region.starSize.toFixed(1)}`
+  );
+
+  // Verify BOTH the bright shelf bevel above and deep dark shadow below are restored sharply without blur or halo
+  const lumOut = (x: number, y: number) => {
+    const p4 = (y * W + x) * 4;
+    return 0.299 * res.outputData[p4] + 0.587 * res.outputData[p4 + 1] + 0.114 * res.outputData[p4 + 2];
+  };
+  const lumTruth = (x: number, y: number) => {
+    const p4 = (y * W + x) * 4;
+    return 0.299 * truth[p4] + 0.587 * truth[p4 + 1] + 0.114 * truth[p4 + 2];
+  };
+
+  const cX = Math.round(cx);
+  const cY = Math.round(cy);
+  const topErr = Math.abs(lumOut(cX, cY - 10) - lumTruth(cX, cY - 10));
+  const bevelErr = Math.abs(lumOut(cX, cY - 3) - lumTruth(cX, cY - 3));
+  const darkErr = Math.abs(lumOut(cX, cY + 12) - lumTruth(cX, cY + 12));
+  assert.ok(topErr < 8, `Top wood surface error should be <8, got ${topErr.toFixed(1)}`);
+  assert.ok(bevelErr < 10, `Shelf bevel highlight error should be <10, got ${bevelErr.toFixed(1)}`);
+  assert.ok(darkErr < 8, `Dark shadow underside error should be <8, got ${darkErr.toFixed(1)}`);
+
+  // Clean shelf edge (without watermark) must NOT false-trigger
+  const cleanRes = removeImageWatermark(truth, W, H, { autoDetect: true });
+  assert.equal(cleanRes.region.detected, false, 'Clean shelf edge without sparkle must stay untouched');
+
+  // Perspective-tilted 512x512 1:1 shelf with soft alpha=0.31 and adjacent vertical wall at x>=456
+  const tiltedData = new Uint8ClampedArray(W * H * 4);
+  const tiltedTruth = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p4 = (y * W + x) * 4;
+      const grain = ((x * 17 + y * 31) % 5) - 2;
+      const shelfShiftY = Math.round(-0.07 * (x - cx));
+      const yRel = y - shelfShiftY;
+      let r = 136 + grain, g = 104 + grain, b = 74 + grain;
+      if (yRel === Math.round(cy) - 4 || yRel === Math.round(cy) - 3) {
+        r = 158 + grain; g = 124 + grain; b = 90 + grain;
+      } else if (yRel > Math.round(cy) - 3 && yRel <= Math.round(cy) + 6) {
+        r = 108 + grain; g = 80 + grain; b = 56 + grain;
+      } else if (yRel > Math.round(cy) + 6) {
+        r = 28 + grain; g = 21 + grain; b = 15 + grain;
+      }
+      if (x >= 456) {
+        r = 96 + grain; g = 72 + grain; b = 52 + grain;
+      }
+      tiltedTruth[p4] = r; tiltedTruth[p4 + 1] = g; tiltedTruth[p4 + 2] = b; tiltedTruth[p4 + 3] = 255;
+
+      let a = 0;
+      const tx = x - x0;
+      const ty = y - y0;
+      if (tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize) {
+        a = tpl[ty * boxSize + tx] * 0.31;
+      }
+      tiltedData[p4] = Math.round(r * (1 - a) + 255 * a);
+      tiltedData[p4 + 1] = Math.round(g * (1 - a) + 255 * a);
+      tiltedData[p4 + 2] = Math.round(b * (1 - a) + 255 * a);
+      tiltedData[p4 + 3] = 255;
+    }
+  }
+
+  const tiltedRes = removeImageWatermark(tiltedData, W, H, { quality: 'reverse-alpha', maskGrow: 3 });
+  assert.equal(tiltedRes.region.detected, true, 'Tilted 1:1 shelf sparkle at alpha=0.31 must auto-detect');
+  assert.ok(
+    Math.hypot(tiltedRes.region.centerX - cx, tiltedRes.region.centerY - cy) <= 5,
+    `Tilted center should match (~${cx.toFixed(1)}, ${cy.toFixed(1)}), got (${tiltedRes.region.centerX.toFixed(1)}, ${tiltedRes.region.centerY.toFixed(1)})`
+  );
+  const tLumOut = (x: number, y: number) => {
+    const p4 = (y * W + x) * 4;
+    return 0.299 * tiltedRes.outputData[p4] + 0.587 * tiltedRes.outputData[p4 + 1] + 0.114 * tiltedRes.outputData[p4 + 2];
+  };
+  const tLumTruth = (x: number, y: number) => {
+    const p4 = (y * W + x) * 4;
+    return 0.299 * tiltedTruth[p4] + 0.587 * tiltedTruth[p4 + 1] + 0.114 * tiltedTruth[p4 + 2];
+  };
+  const bevelAtCx = Math.abs(tLumOut(cX, cY - 3) - tLumTruth(cX, cY - 3));
+  const darkAtCx = Math.abs(tLumOut(cX, cY + 12) - tLumTruth(cX, cY + 12));
+  assert.ok(bevelAtCx < 10, `Tilted bevel error should stay <10 (no smudge), got ${bevelAtCx.toFixed(1)}`);
+  assert.ok(darkAtCx < 8, `Tilted shadow error should stay <8, got ${darkAtCx.toFixed(1)}`);
+
+  // Manual brush over tilted shelf sparkle must use clean directional fill (zero blocky checkerboards)
+  const tiltedBrush = new Uint8Array(W * H);
+  for (let y = cY - 18; y <= cY + 18; y++) {
+    for (let x = cX - 18; x <= cX + 18; x++) {
+      if (Math.hypot(x - cX, y - cY) <= 18) tiltedBrush[y * W + x] = 1;
+    }
+  }
+  const brushRes = removeImageWatermark(tiltedData, W, H, { manualBrushMask: tiltedBrush, maskGrow: 2 });
+  const brushLipErr = Math.abs(
+    (0.299 * brushRes.outputData[((cY - 3) * W + cX) * 4] +
+      0.587 * brushRes.outputData[((cY - 3) * W + cX) * 4 + 1] +
+      0.114 * brushRes.outputData[((cY - 3) * W + cX) * 4 + 2]) -
+      tLumTruth(cX, cY - 3)
+  );
+  assert.ok(brushLipErr < 10, `Manual brush over tilted shelf bevel must preserve lip cleanly (<10), got ${brushLipErr.toFixed(1)}`);
+});
+
+
 
