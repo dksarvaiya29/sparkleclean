@@ -420,12 +420,22 @@ export async function inspectVideoFile(file: File): Promise<VideoSession> {
 
     const videoSink = new VideoSampleSink(videoTrack);
 
+    const getSrgb2d = (c: HTMLCanvasElement): CanvasRenderingContext2D | null => {
+      try {
+        const ctx2 = c.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' });
+        if (ctx2) return ctx2;
+      } catch {
+        // fallback for older engines
+      }
+      return c.getContext('2d', { willReadFrequently: true });
+    };
+
     // Sample 12-16 evenly spaced keyframes without retaining multiple VideoSamples in memory
     const sampleCount = Math.min(14, Math.max(4, totalFrames));
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = getSrgb2d(canvas);
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
 
     const totalBytes = width * height * 4;
@@ -513,7 +523,13 @@ export async function renderVideoPreviewAtTime(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' });
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
 
   let sample: VideoSample | null = null;
@@ -718,7 +734,13 @@ export async function processAndExportVideo(
   const workCanvas = document.createElement('canvas');
   workCanvas.width = encW;
   workCanvas.height = encH;
-  const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+  let workCtx: CanvasRenderingContext2D | null = null;
+  try {
+    workCtx = workCanvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' });
+  } catch {
+    workCtx = null;
+  }
+  if (!workCtx) workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
   if (!workCtx) {
     encoder.close();
     throw new Error('Canvas 2D context unavailable.');

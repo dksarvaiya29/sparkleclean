@@ -783,5 +783,111 @@ test('Resized 1:1 (512x512) sparkle at DEFAULT_WM over sharp horizontal shelf ed
   assert.ok(brushLipErr < 10, `Manual brush over tilted shelf bevel must preserve lip cleanly (<10), got ${brushLipErr.toFixed(1)}`);
 });
 
+test('Auto-detects and removes translucent sparkles over busy corners, tight 8px crops, downscaled 24px portrait, and bright backgrounds', () => {
+  // 1) Translucent sparkle (alpha=0.34) over high-contrast irregular bokeh/pebble corner (rawBgStd > 18)
+  {
+    const W = 720, H = 720;
+    const boxSize = 60, margin = 58;
+    const cx = W - margin - boxSize * 0.5;
+    const cy = H - margin - boxSize * 0.5;
+    const tpl = generateSparkleTemplate(boxSize, 0.58, 0.44);
+    const x0 = Math.round(cx - boxSize * 0.5);
+    const y0 = Math.round(cy - boxSize * 0.5);
+
+    const withStar = new Uint8ClampedArray(W * H * 4);
+    const cleanCorner = new Uint8ClampedArray(W * H * 4);
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p4 = (y * W + x) * 4;
+        // High-contrast non-periodic organic bokeh circles & foliage blobs (std > 18 in bottom-right corner)
+        const b1 = Math.exp(-(((x - (cx - 42)) ** 2) / 520 + ((y - (cy - 18)) ** 2) / 480));
+        const b2 = Math.exp(-(((x - (cx + 34)) ** 2) / 420 + ((y - (cy - 36)) ** 2) / 420));
+        const b3 = Math.exp(-(((x - (cx - 12)) ** 2) / 600 + ((y - (cy + 36)) ** 2) / 380));
+        const r = Math.min(220, Math.round(74 + b1 * 95 + b2 * 55));
+        const g = Math.min(220, Math.round(82 + b1 * 80 + b3 * 72));
+        const b = Math.min(220, Math.round(62 + b2 * 65 + b3 * 40));
+
+        cleanCorner[p4] = r; cleanCorner[p4 + 1] = g; cleanCorner[p4 + 2] = b; cleanCorner[p4 + 3] = 255;
+
+        let a = 0;
+        const tx = x - x0, ty = y - y0;
+        if (tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize) {
+          a = tpl[ty * boxSize + tx] * 0.34;
+        }
+        withStar[p4] = Math.round(r * (1 - a) + 255 * a);
+        withStar[p4 + 1] = Math.round(g * (1 - a) + 255 * a);
+        withStar[p4 + 2] = Math.round(b * (1 - a) + 255 * a);
+        withStar[p4 + 3] = 255;
+      }
+    }
+
+    const resStar = removeImageWatermark(withStar, W, H, { autoDetect: true });
+    assert.equal(resStar.region.detected, true, 'Translucent sparkle over busy bokeh corner must auto-detect');
+    assert.ok(
+      Math.hypot(resStar.region.centerX - cx, resStar.region.centerY - cy) <= 6,
+      `Expected center near (${cx}, ${cy}), got (${resStar.region.centerX.toFixed(1)}, ${resStar.region.centerY.toFixed(1)})`
+    );
+
+    const resClean = removeImageWatermark(cleanCorner, W, H, { autoDetect: true });
+    assert.equal(resClean.region.detected, false, 'Identical busy bokeh corner without sparkle must stay clean');
+  }
+
+  // 2) Tightly cropped 8px corner margin + wide-arm (power=0.68) on downscaled 400x640 portrait
+  {
+    const W = 400, H = 640;
+    const boxSize = 24, margin = 8;
+    const cx = W - margin - boxSize * 0.5;
+    const cy = H - margin - boxSize * 0.5;
+    const tpl = generateSparkleTemplate(boxSize, 0.68, 0.44);
+    const x0 = Math.round(cx - boxSize * 0.5);
+    const y0 = Math.round(cy - boxSize * 0.5);
+    const data = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p4 = (y * W + x) * 4;
+        const r = 46 + ((x + y) % 7), g = 62 + ((x * 2) % 7), b = 88;
+        const tx = x - x0, ty = y - y0;
+        const a = tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize ? tpl[ty * boxSize + tx] * 0.72 : 0;
+        data[p4] = Math.round(r * (1 - a) + 255 * a);
+        data[p4 + 1] = Math.round(g * (1 - a) + 255 * a);
+        data[p4 + 2] = Math.round(b * (1 - a) + 255 * a);
+        data[p4 + 3] = 255;
+      }
+    }
+    const res = removeImageWatermark(data, W, H, { autoDetect: true });
+    assert.equal(res.region.detected, true, 'Tight 8px-margin 24px wide-arm sparkle on 400x640 must auto-detect');
+    const c4 = (Math.round(cy) * W + Math.round(cx)) * 4;
+    assert.ok(res.outputData[c4] < 85, `Expected sparkle core restored cleanly (<85), got ${res.outputData[c4]}`);
+  }
+
+  // 3) Bright sky/paper corner (bg = 232) subtle white sparkle
+  {
+    const W = 800, H = 800;
+    const boxSize = 68, margin = 64;
+    const cx = W - margin - boxSize * 0.5;
+    const cy = H - margin - boxSize * 0.5;
+    const tpl = generateSparkleTemplate(boxSize, 0.56, 0.44);
+    const x0 = Math.round(cx - boxSize * 0.5);
+    const y0 = Math.round(cy - boxSize * 0.5);
+    const data = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const p4 = (y * W + x) * 4;
+        const bg = 232;
+        const tx = x - x0, ty = y - y0;
+        const a = tx >= 0 && tx < boxSize && ty >= 0 && ty < boxSize ? tpl[ty * boxSize + tx] * 0.55 : 0;
+        const v = Math.round(bg * (1 - a) + 255 * a);
+        data[p4] = v; data[p4 + 1] = v; data[p4 + 2] = v; data[p4 + 3] = 255;
+      }
+    }
+    const res = removeImageWatermark(data, W, H, { autoDetect: true });
+    assert.equal(res.region.detected, true, 'Subtle white sparkle over bright 232 background must auto-detect');
+    const c4 = (Math.round(cy) * W + Math.round(cx)) * 4;
+    assert.ok(Math.abs(res.outputData[c4] - 232) <= 4, `Expected bright background restored to ~232, got ${res.outputData[c4]}`);
+  }
+});
+
+
 
 

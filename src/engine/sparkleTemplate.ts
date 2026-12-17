@@ -322,14 +322,24 @@ function scoreSparkleCandidate(
   dirNcc: number;
   dirBgStd: number;
   usedDir: boolean;
+  hasStarArmStructure: boolean;
 } {
   const s = Math.max(14, Math.min(260, Math.round(starSize)));
   const entry = getCachedScoreTemplate(s, tplCache);
 
   const x0 = Math.round(cx - s * 0.5);
   const y0 = Math.round(cy - s * 0.5);
-  if (x0 < 2 || y0 < 2 || x0 + s > W - 2 || y0 + s > H - 2) {
-    return { ncc: -1, deltaL: 0, confidence: 0, rawNcc: -1, dirNcc: -1, dirBgStd: 99, usedDir: false };
+  if (x0 < 0 || y0 < 0 || x0 + s > W || y0 + s > H) {
+    return {
+      ncc: -1,
+      deltaL: 0,
+      confidence: 0,
+      rawNcc: -1,
+      dirNcc: -1,
+      dirBgStd: 99,
+      usedDir: false,
+      hasStarArmStructure: false
+    };
   }
 
   const lumaAt = (gx: number, gy: number): number => {
@@ -425,8 +435,8 @@ function scoreSparkleCandidate(
   let sumD = 0, sumD2 = 0, sumDT = 0, sumDC = 0;
   let fgSum = 0, fgDirSum = 0, fgCnt = 0;
   let bgInSum = 0, bgInSum2 = 0, bgDirSum = 0, bgDirSum2 = 0, bgInCnt = 0;
-  let armDirSum = 0, armCnt = 0;
-  let diagDirSum = 0, diagDirSum2 = 0, diagCnt = 0;
+  let armRawSum = 0, armDirSum = 0, armCnt = 0;
+  let diagRawSum = 0, diagRawSum2 = 0, diagDirSum = 0, diagDirSum2 = 0, diagCnt = 0;
   let sampleN = 0;
   let tSum = 0, tSum2 = 0;
   let cSum = 0, cSum2 = 0;
@@ -491,9 +501,12 @@ function scoreSparkleCandidate(
 
       const uNorm = Math.abs(tx + 0.5 - halfS) / starR;
       if (tVal > 0.25 && Math.max(uNorm, vNorm) >= 0.26) {
+        armRawSum += lum;
         armDirSum += dirRes;
         armCnt++;
       } else if (tVal < 0.02 && uNorm >= 0.22 && vNorm >= 0.22 && uNorm * uNorm + vNorm * vNorm <= 1.1) {
+        diagRawSum += lum;
+        diagRawSum2 += lum * lum;
         diagDirSum += dirRes;
         diagDirSum2 += dirRes * dirRes;
         diagCnt++;
@@ -502,7 +515,16 @@ function scoreSparkleCandidate(
   }
 
   if (sampleN < 16 || fgCnt === 0) {
-    return { ncc: 0, deltaL: 0, confidence: 0, rawNcc: 0, dirNcc: 0, dirBgStd: 99, usedDir: false };
+    return {
+      ncc: 0,
+      deltaL: 0,
+      confidence: 0,
+      rawNcc: 0,
+      dirNcc: 0,
+      dirBgStd: 99,
+      usedDir: false,
+      hasStarArmStructure: false
+    };
   }
 
   const meanI = sumI / sampleN;
@@ -532,29 +554,53 @@ function scoreSparkleCandidate(
   const dirBgStd = bgInCnt > 4 ? Math.sqrt(Math.max(0, bgDirSum2 / bgInCnt - dirBgMean * dirBgMean)) : 12;
   const dirDeltaL = fgDirSum / fgCnt - dirBgMean;
 
-  // 4-arm vs diagonal-pocket contrast ensures soft stars aren't misclassified as round blobs
+  // 4-arm vs diagonal-pocket contrast (both raw & directional residual) ensures soft/wide stars aren't rejected as blobs
+  const armRawMean = armCnt > 3 ? armRawSum / armCnt : localBg;
+  const diagRawMean = diagCnt > 3 ? diagRawSum / diagCnt : localBg;
+  const diagRawVar = diagCnt > 3 ? Math.max(0, diagRawSum2 / diagCnt - diagRawMean * diagRawMean) : rawBoxStd * rawBoxStd;
+  const diagRawStd = Math.sqrt(diagRawVar);
+  const rawArmDiagDiff = armRawMean - diagRawMean;
+  const rawArmDiagSnr = rawArmDiagDiff / Math.max(2.5, diagRawStd);
+  const rawHasStarArmStructure = rawDeltaL > 0
+    ? rawArmDiagSnr >= 1.25 && rawArmDiagDiff >= 4.2
+    : rawArmDiagSnr <= -1.25 && rawArmDiagDiff <= -4.2;
+
   const armMean = armCnt > 3 ? armDirSum / armCnt : dirBgMean;
   const diagMean = diagCnt > 3 ? diagDirSum / diagCnt : dirBgMean;
   const diagVar = diagCnt > 3 ? Math.max(0, diagDirSum2 / diagCnt - diagMean * diagMean) : dirBgStd * dirBgStd;
   const diagStd = Math.sqrt(diagVar);
   const armDiagDiff = armMean - diagMean;
   const armDiagSnr = armDiagDiff / Math.max(2.5, diagStd);
-  const hasStarArmStructure = dirDeltaL > 0 ? armDiagSnr >= 1.45 && armDiagDiff >= 5.5 : armDiagSnr <= -1.45 && armDiagDiff <= -5.5;
+  const dirHasStarArmStructure = dirDeltaL > 0
+    ? armDiagSnr >= 1.45 && armDiagDiff >= 5.5
+    : armDiagSnr <= -1.45 && armDiagDiff <= -5.5;
 
-  const evalConfidence = (cNcc: number, cCircle: number, cDelta: number, allowArmOverride = false): number => {
+  const evalConfidence = (
+    cNcc: number,
+    cCircle: number,
+    cDelta: number,
+    allowArmOverride = false,
+    armOk = false,
+    minSpec = 0.015
+  ): number => {
     const absD = Math.abs(cDelta);
-    if (absD < 5.0 || cNcc < 0.25) return Math.max(0, cNcc * 0.45);
+    const minDelta = allowArmOverride && armOk && cNcc >= 0.66 ? 3.5 : 4.4;
+    if (absD < minDelta || cNcc < 0.25) return Math.max(0, cNcc * 0.45);
     const spec = cNcc - cCircle;
-    if (spec < 0.02 && cNcc < 0.85 && !(allowArmOverride && cNcc >= 0.72 && spec >= -0.02 && hasStarArmStructure)) {
+    const passesSpec =
+      spec >= minSpec ||
+      (spec >= -0.015 && ((allowArmOverride && armOk && cNcc >= 0.68) || cNcc >= 0.94));
+    if (!passesSpec) {
       return Math.max(0, cNcc * 0.45);
     }
-    const signBonus = cDelta > 0 ? 1.0 : 0.72;
-    const contrastFactor = Math.min(1, absD / 22);
+    const signBonus = cDelta > 0 ? 1.0 : allowArmOverride && armOk ? 0.88 : 0.76;
+    const contrastDiv = allowArmOverride && armOk && cNcc >= 0.68 ? 11 : 19;
+    const contrastFactor = Math.min(1, absD / contrastDiv);
     const specBonus = Math.min(1.08, 0.96 + Math.max(0, spec) * 0.6);
-    return Math.max(0, Math.min(1, cNcc * (0.75 + 0.25 * contrastFactor) * signBonus * specBonus));
+    return Math.max(0, Math.min(1, cNcc * (0.76 + 0.24 * contrastFactor) * signBonus * specBonus));
   };
 
-  const rawConf = evalConfidence(rawNcc, rawNccCircle, rawDeltaL, false);
+  const rawConf = evalConfidence(rawNcc, rawNccCircle, rawDeltaL, rawHasStarArmStructure, rawHasStarArmStructure, 0.02);
 
   // Only allow directional continuation residual to boost confidence when background genuinely contains
   // a strong directional edge OR smooth gradient that directional prediction strips out cleanly
@@ -570,11 +616,13 @@ function scoreSparkleCandidate(
     rawConf < 0.78 &&
     genuineDirStructure &&
     dirSnr >= 2.2 &&
-    Math.abs(dirDeltaL) >= 7.0 &&
+    Math.abs(dirDeltaL) >= 6.5 &&
     dirNcc >= 0.42 &&
-    (dirNcc - dirNccCircle >= 0.03 || dirNcc >= 0.85 || (eAniso >= 2.2 && dirNcc >= 0.72 && (dirNcc - dirNccCircle) >= -0.02 && hasStarArmStructure))
+    (dirNcc - dirNccCircle >= 0.02 ||
+      (dirNcc >= 0.92 && (dirNcc - dirNccCircle) >= -0.01) ||
+      (eAniso >= 2.2 && dirNcc >= 0.72 && (dirNcc - dirNccCircle) >= -0.015 && dirHasStarArmStructure))
   ) {
-    dirConf = evalConfidence(dirNcc, dirNccCircle, dirDeltaL, eAniso >= 2.2);
+    dirConf = evalConfidence(dirNcc, dirNccCircle, dirDeltaL, eAniso >= 2.2, dirHasStarArmStructure, 0.0);
   }
 
   const useDir = dirConf > rawConf;
@@ -585,12 +633,13 @@ function scoreSparkleCandidate(
     rawNcc,
     dirNcc,
     dirBgStd,
-    usedDir: useDir
+    usedDir: useDir,
+    hasStarArmStructure: useDir ? dirHasStarArmStructure : rawHasStarArmStructure
   };
 }
 
 /**
- * FEATURE 1.1: Multi-Scale & Multi-Margin Coordinate Catalog + Adaptive Bottom-Right 25% NCC Search.
+ * FEATURE 1.1: Multi-Scale & Multi-Margin Coordinate Catalog + Adaptive Bottom-Right Quadrant NCC Search.
  * Automatically locates Gemini / Nano Banana / OmniFlash 1.2 sparkle watermarks across
  * all aspect ratios (9:16, 16:9, 1:1, 4:5, 3:4, 4:3, 21:9, arbitrary) and resolutions (0.5K..4K).
  */
@@ -606,7 +655,7 @@ export function detectWatermarkRegion(
 
   // Build candidate set:
   // 1) Known catalog sizes (48, 96, 44, 42) + proportional scales (0.5x..2.5x)
-  //    x known corner margins (32, 64, 82, 96, 192)
+  //    x known corner margins (12, 16, 20, 24, 32, 64, 82, 96, 192)
   const sizeSet = new Set<number>();
   const refScale = minDim / 1024;
   for (const base of CATALOG_SIZES) {
@@ -620,17 +669,19 @@ export function detectWatermarkRegion(
       }
     }
   }
-  // Also include 1:1 proportional size (0.085 * W)
-  const legacySz = Math.max(16, Math.min(Math.round(minDim * 0.24), Math.round(0.085 * minDim)));
-  if (!Array.from(sizeSet).some((v) => Math.abs(v - legacySz) < 4)) sizeSet.add(legacySz);
+  // Also include 1:1 proportional size (0.085 * minDim) & compact social resize size (0.055 * minDim)
+  for (const ratioSz of [0.085, 0.055]) {
+    const leg = Math.max(16, Math.min(Math.round(minDim * 0.24), Math.round(ratioSz * minDim)));
+    if (!Array.from(sizeSet).some((v) => Math.abs(v - leg) < 4)) sizeSet.add(leg);
+  }
 
   const marginSet = new Set<number>();
-  for (const m of CATALOG_MARGINS) {
+  for (const m of [12, 16, 20, 24, ...CATALOG_MARGINS]) {
     if (m < minDim * 0.35) marginSet.add(m);
   }
   for (const m of CATALOG_MARGINS) {
     const propM = Math.round(m * refScale);
-    if (propM >= 14 && propM < minDim * 0.35 && !Array.from(marginSet).some((v) => Math.abs(v - propM) < 6)) {
+    if (propM >= 8 && propM < minDim * 0.35 && !Array.from(marginSet).some((v) => Math.abs(v - propM) < 6)) {
       marginSet.add(propM);
     }
   }
@@ -690,13 +741,13 @@ export function detectWatermarkRegion(
     }
   }
 
-  // 2) Fast coarse scan across the bottom-right 25% quadrant (x in [0.75W, W], y in [0.75H, H])
+  // 2) Fast coarse scan across the wider bottom-right zone (x in [0.58W, W], y in [0.58H, H])
   //    using a downsampled proxy so arbitrary crops & aspect ratios are covered in < 15ms.
-  const qx0 = Math.floor(W * 0.72);
-  const qy0 = Math.floor(H * 0.72);
+  const qx0 = Math.floor(W * 0.58);
+  const qy0 = Math.floor(H * 0.58);
   const qw = W - qx0;
   const qh = H - qy0;
-  const proxyScale = Math.max(1, Math.ceil(Math.max(qw, qh) / 160));
+  const proxyScale = Math.max(1, Math.ceil(Math.max(qw, qh) / 168));
   const pw = Math.max(24, Math.floor(qw / proxyScale));
   const ph = Math.max(24, Math.floor(qh / proxyScale));
   const proxyLuma = new Float32Array(pw * ph);
@@ -714,7 +765,18 @@ export function detectWatermarkRegion(
 
   // Scan coarse sparkle sizes in proxy space
   const coarseSizes = new Set<number>();
-  for (const s of [36, 48, 64, 88, 120, Math.round(minDim * 0.085), Math.round(maxDim * 0.045)]) {
+  for (const s of [
+    24,
+    36,
+    48,
+    64,
+    88,
+    120,
+    160,
+    Math.round(minDim * 0.055),
+    Math.round(minDim * 0.085),
+    Math.round(maxDim * 0.045)
+  ]) {
     const ps = Math.max(8, Math.min(Math.floor(Math.min(pw, ph) * 0.55), Math.round(s / proxyScale)));
     coarseSizes.add(ps);
   }
@@ -730,8 +792,8 @@ export function detectWatermarkRegion(
     const tDen = Math.sqrt(tVar) || 1;
     const step = Math.max(2, Math.floor(ps * 0.16));
 
-    for (let y0 = 1; y0 <= ph - ps - 1; y0 += step) {
-      for (let x0 = 1; x0 <= pw - ps - 1; x0 += step) {
+    for (let y0 = 0; y0 <= ph - ps; y0 += step) {
+      for (let x0 = 0; x0 <= pw - ps; x0 += step) {
         let sI = 0;
         let sI2 = 0;
         let sIT = 0;
@@ -750,7 +812,7 @@ export function detectWatermarkRegion(
         const vI = Math.max(0, sI2 - n * mI * mI);
         const denom = Math.sqrt(vI) * tDen;
         const ncc = denom > 1e-2 ? (sIT - n * mI * tMean) / denom : 0;
-        if (ncc > 0.32) {
+        if (ncc > 0.30) {
           coarsePeaks.push({
             cx: qx0 + (x0 + ps * 0.5) * proxyScale,
             cy: qy0 + (y0 + ps * 0.5) * proxyScale,
@@ -763,7 +825,7 @@ export function detectWatermarkRegion(
   }
 
   coarsePeaks.sort((a, b) => b.score - a.score);
-  for (let i = 0; i < Math.min(12, coarsePeaks.length); i++) {
+  for (let i = 0; i < Math.min(16, coarsePeaks.length); i++) {
     const pk = coarsePeaks[i];
     candidates.push({
       cx: pk.cx,
@@ -771,6 +833,16 @@ export function detectWatermarkRegion(
       size: pk.size,
       label: `Quadrant search (${Math.round(pk.size)}px)`
     });
+    if (i < 3) {
+      for (const m of [0.85, 1.18]) {
+        candidates.push({
+          cx: pk.cx,
+          cy: pk.cy,
+          size: Math.max(16, pk.size * m),
+          label: `Quadrant search (${Math.round(pk.size * m)}px)`
+        });
+      }
+    }
   }
 
   // Evaluate all candidates at full resolution and keep best
@@ -782,12 +854,13 @@ export function detectWatermarkRegion(
     rawNcc: -1,
     dirNcc: -1,
     dirBgStd: 99,
-    usedDir: false
+    usedDir: false,
+    hasStarArmStructure: false
   };
   let bestRankScore = -1;
 
   for (const c of candidates) {
-    if (c.cx < W * 0.6 || c.cy < H * 0.6) continue;
+    if (c.cx < W * 0.55 || c.cy < H * 0.55) continue;
     const sc = scoreSparkleCandidate(fullData, W, H, c.cx, c.cy, c.size, tplCache);
     // Slight preference (+0.025) for locked 1:1 DEFAULT_WM when genuinely detected so stray corners don't steal it
     const rankScore = sc.confidence + (c.isDefaultSquare && sc.confidence >= 0.54 ? 0.025 : 0);
@@ -836,7 +909,8 @@ export function detectWatermarkRegion(
     bestCand = { ...bestCand, cx: refCx, cy: refCy, size: refSize };
   }
 
-  let detected = bestScore.confidence >= DETECTION_CONFIDENCE_THRESHOLD && Math.abs(bestScore.deltaL) >= 5.5;
+  const minDeltaReq = bestScore.hasStarArmStructure && bestScore.ncc >= 0.66 ? 3.8 : 4.8;
+  let detected = bestScore.confidence >= DETECTION_CONFIDENCE_THRESHOLD && Math.abs(bestScore.deltaL) >= minDeltaReq;
   if (detected && (bestScore.usedDir ? bestScore.dirNcc : bestScore.rawNcc) < 0.82) {
     // Verify candidate is an isolated corner watermark rather than a repeating background texture/grid
     const s = Math.max(16, Math.round(bestCand.size));
@@ -865,10 +939,14 @@ export function detectWatermarkRegion(
 
     let maxNeighborNcc = 0;
     const offsets: Array<[number, number]> = [
-      [-s * 0.9, 0],
-      [0, -s * 0.9],
-      [-s * 0.9, -s * 0.9],
-      [-s * 0.65, -s * 0.35]
+      [-s * 0.75, 0],
+      [-s * 0.95, 0],
+      [-s * 1.25, 0],
+      [0, -s * 0.75],
+      [0, -s * 0.95],
+      [0, -s * 1.25],
+      [-s * 0.75, -s * 0.75],
+      [-s * 0.95, -s * 0.95]
     ];
     for (const [ox, oy] of offsets) {
       const scN = scoreSparkleCandidate(fullData, W, H, bestCand.cx + ox, bestCand.cy + oy, bestCand.size, tplCache);
@@ -876,8 +954,14 @@ export function detectWatermarkRegion(
     }
 
     const repeatsNearby = maxNeighborNcc >= bestScore.ncc * 0.85;
-    const lowSnr = Math.abs(bestScore.deltaL) < Math.max(12, effBgStd * 2.35);
-    if ((repeatsNearby && lowSnr) || (effBgStd > 8 && Math.abs(bestScore.deltaL) < effBgStd * 1.85)) {
+    const lowSnr = Math.abs(bestScore.deltaL) < Math.max(14, effBgStd * 2.65);
+    const weakIsolatedClutter =
+      !repeatsNearby &&
+      effBgStd > 10 &&
+      Math.abs(bestScore.deltaL) < effBgStd * 1.15 &&
+      bestScore.ncc < 0.70 &&
+      !bestScore.hasStarArmStructure;
+    if ((repeatsNearby && lowSnr) || weakIsolatedClutter) {
       detected = false;
       bestScore = { ...bestScore, confidence: Math.min(bestScore.confidence, 0.35) };
     }

@@ -253,13 +253,35 @@ function triggerDownloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+function getSrgb2dContext(
+  canvas: HTMLCanvasElement,
+  opts: CanvasRenderingContext2DSettings = {}
+): CanvasRenderingContext2D | null {
+  try {
+    const srgbOpts: CanvasRenderingContext2DSettings = { ...opts, colorSpace: 'srgb' };
+    const ctx = canvas.getContext('2d', srgbOpts);
+    if (ctx) return ctx;
+  } catch {
+    // Fallback for browsers rejecting colorSpace option
+  }
+  const fallbackOpts: CanvasRenderingContext2DSettings = { ...opts };
+  return canvas.getContext('2d', fallbackOpts);
+}
+
 function decodeImageFile(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(img);
+      const done = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      if (typeof img.decode === 'function') {
+        img.decode().then(done, done);
+      } else {
+        done();
+      }
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -382,10 +404,10 @@ function processImageItem(item: ProcessedImageItem): void {
 async function addImageFiles(fileList: FileList | File[]): Promise<void> {
   clearError();
   const files = Array.from(fileList).filter(
-    (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name)
+    (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|bmp|jfif)$/i.test(f.name)
   );
   if (files.length === 0) {
-    showError('Please choose PNG, JPG, or WEBP image files.');
+    showError('Please choose PNG, JPG, WEBP, or AVIF image files.');
     return;
   }
 
@@ -402,11 +424,14 @@ async function addImageFiles(fileList: FileList | File[]): Promise<void> {
       const img = await decodeImageFile(file);
       const W = img.naturalWidth;
       const H = img.naturalHeight;
+      if (W <= 0 || H <= 0) {
+        throw new Error(`Image "${file.name}" has invalid dimensions.`);
+      }
 
       const beforeCanvas = document.createElement('canvas');
       beforeCanvas.width = W;
       beforeCanvas.height = H;
-      const bCtx = beforeCanvas.getContext('2d', { willReadFrequently: true });
+      const bCtx = getSrgb2dContext(beforeCanvas, { willReadFrequently: true });
       if (!bCtx) throw new Error('Canvas 2D context unavailable.');
       bCtx.drawImage(img, 0, 0, W, H);
       const origImageData = bCtx.getImageData(0, 0, W, H);
